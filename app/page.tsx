@@ -4,7 +4,6 @@ export default function Home() {
   return (
     <div className="flex flex-1 flex-col bg-zinc-50 font-sans dark:bg-black">
       <header className="border-b border-zinc-200 bg-white px-4 py-3 sm:px-6 dark:border-zinc-800">
-        {/* Logo_light.png has a lot of white padding; crop to the logo itself. */}
         <div className="relative h-10 w-[153px] overflow-hidden">
           <Image
             src="/Logo_light.png"
