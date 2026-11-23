@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:17
+    container_name: ditto-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ditto
+      POSTGRES_PASSWORD: ditto_dev
+      POSTGRES_DB: ditto
+    ports:
+      - "5432:5432"
+    volumes:
+      - ditto-pgdata:/var/lib/postgresql/data
+
+volumes:
+  ditto-pgdata:
