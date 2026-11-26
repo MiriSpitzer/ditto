@@ -15,6 +15,13 @@
       "when": 1795299705799,
       "tag": "0001_rename_dossier_naam_to_name",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795525353908,
+      "tag": "0002_jazzy_molecule_man",
+      "breakpoints": true
     }
   ]
 }
