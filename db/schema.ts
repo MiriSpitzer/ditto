@@ -1,6 +1,7 @@
 import {
-  pgTable, pgEnum, integer, bigint, text, boolean, timestamp, uuid, primaryKey, unique,
+  pgTable, pgEnum, integer, bigint, text, boolean, timestamp, uuid, jsonb, primaryKey, unique, uniqueIndex, check,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 const tz = { withTimezone: true } as const;
 const syncedAt = () => timestamp(tz).defaultNow().notNull();
@@ -29,6 +30,24 @@ export const dossiers = pgTable("dossiers", {
   createdAt: timestamp(tz).defaultNow().notNull(),
   syncedAt: syncedAt(),
 });
+
+// ---------- Runs (log + lock) ----------
+
+// partial = minstens één dossier mislukt; failed = de hele run mislukt of afgebroken.
+export const runStatus = pgEnum("runStatus", ["running", "succeeded", "partial", "failed"]);
+
+export const runs = pgTable("runs", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  status: runStatus().notNull(),
+  trigger: text().$type<"cron" | "script">().notNull(),
+  startedAt: timestamp(tz).defaultNow().notNull(),
+  finishedAt: timestamp(tz),
+  report: jsonb(), // enkel dossier-id's en aantallen, geen klantdata
+  error: text(),
+}, (t) => [
+  // Lock: Postgres weigert een tweede rij met status 'running'.
+  uniqueIndex("runs_one_running").on(t.status).where(sql`${t.status} = 'running'`),
+]);
 
 // ---------- Sync-status ----------
 
@@ -148,3 +167,53 @@ export const bookingLines = pgTable("bookingLines", {
   partySourceId: uuid(),
   description: text(),
 }, (t) => [unique().on(t.bookingTransactionId, t.lineNumber)]);
+
+// ---------- Instellingen (drempels per dossier) ----------
+
+export const settings = pgTable("settings", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  dossierId: integer().references(() => dossiers.id, { onDelete: "cascade" }), // null = default-rij
+  // null in een dossier-rij = de waarde van de default-rij gebruiken
+  daysBefore: integer(),          // factuur tot zoveel dagen vóór de betaling
+  daysAfter: integer(),           // factuur tot zoveel dagen ná de betaling (vooruitbetaling)
+  maxDifferenceCents: integer(),  // groter verschil = geen kandidaat
+  highThreshold: integer(),       // score ≥ high → voorstel
+  lowThreshold: integer(),        // score < low → weg; daartussen → twijfel
+  updatedAt: timestamp(tz).defaultNow().notNull(),
+}, (t) => [
+  // Eén rij per dossier, en maar één default-rij (NULL telt als gelijk).
+  unique("settings_dossier").on(t.dossierId).nullsNotDistinct(),
+  // De default-rij moet volledig ingevuld zijn.
+  check("settings_default_complete", sql`${t.dossierId} IS NOT NULL OR (
+    ${t.daysBefore} IS NOT NULL AND ${t.daysAfter} IS NOT NULL AND ${t.maxDifferenceCents} IS NOT NULL
+    AND ${t.highThreshold} IS NOT NULL AND ${t.lowThreshold} IS NOT NULL)`),
+]);
+
+// ---------- Matchingvoorstellen ----------
+
+export const proposalKind = pgEnum("proposalKind", ["proposal", "doubt"]);
+
+export const proposals = pgTable("proposals", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  dossierId: dossierId(),
+  fingerprint: text().notNull().unique(), // hash(regel + dossier + gesorteerde sourceId's)
+  rule: text().$type<"openPayments">().notNull(), // regels 2 en 3 komen er later bij
+  kind: proposalKind().notNull(),       // na triage: voorstel of twijfel
+  partyKind: partyKind().notNull(),
+  partySourceId: uuid().notNull(),
+  differenceCents: bigint({ mode: "number" }).notNull(), // som met teken; 0 = sluit exact
+  score: integer().notNull(),
+  scoreDetails: jsonb().$type<{ criterion: string; points: number }[]>().notNull(),
+  reason: text().notNull(),             // leesbaar: "bedrag exact, factuurnummer in omschrijving"
+  instruction: text().notNull(),        // wat de inputter in Adsolut moet doen
+  firstSeenAt: timestamp(tz).defaultNow().notNull(),
+  lastSeenAt: timestamp(tz).notNull(),
+  lastRunId: integer().notNull().references(() => runs.id),
+  resolvedAt: timestamp(tz),            // alle posten afgepunt in Adsolut (closedAt)
+});
+
+export const proposalItems = pgTable("proposalItems", {
+  proposalId: integer().notNull().references(() => proposals.id, { onDelete: "cascade" }),
+  openItemId: integer().notNull().references(() => openItems.id),
+  role: text().$type<"payment" | "invoice">().notNull(), // creditnota telt als "invoice"
+}, (t) => [primaryKey({ columns: [t.proposalId, t.openItemId] })]);

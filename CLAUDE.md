@@ -37,7 +37,7 @@ Sync ─► impliciete feedback: is het voorstel intussen in Adsolut afgepunt?
 ```
 
 - **Job:** alle logica zit in `src/lib/jobs/nightly.ts`. De route (`src/app/api/jobs/nightly/route.ts`) en het script (`scripts/nightly.ts`) zijn dunne wrappers rond die functie. De route controleert een secret (`Authorization: Bearer ${CRON_SECRET}`).
-- **Looptijd:** op de remote server is er geen limiet zoals bij serverless, dus de job hoeft niet opgeknipt te worden. Zorg wel dat twee runs nooit tegelijk lopen (lock, bv. een rij in `runs` met status `running`).
+- **Looptijd:** op de remote server is er geen limiet zoals bij serverless, dus de job hoeft niet opgeknipt te worden. Zorg wel dat twee runs nooit tegelijk lopen (lock: een rij in `runs` met status `running`, afgedwongen met een partial unique index; een `running`-rij ouder dan 6 uur geldt als afgebroken).
 - **Sync:** alleen wat de matching nodig heeft (zie "Sync-scope"). Idempotent: opnieuw draaien mag geen dubbels geven (upsert op bron-ID). Incrementeel via `ModifiedSince`.
 - **Matching:** zoveel mogelijk deterministisch in code, Claude alleen voor twijfelgevallen (zie "Matching in vijf stappen"). Elk voorstel is reproduceerbaar.
 - **Beheerscherm (`/admin`):** alleen voor de ontwikkelaar: dossiers toewijzen, drempels instellen, links intrekken, feedback bekijken. In het begin volstaat `db:studio`.
@@ -55,7 +55,7 @@ Sync ─► impliciete feedback: is het voorstel intussen in Adsolut afgepunt?
 4. **Geld als integer in eurocent**, nooit als float. Datums als `Date` in UTC.
 5. **Afscherming in code:** een link toont alleen de dossiers die aan die verantwoordelijke zijn toegewezen. Elke query op dossierdata filtert op de dossiers van de token. Nooit een mail naar een adres dat niet in de configuratie staat.
 6. **Elk voorstel toont zijn bron:** boekingsnummers, bedragen, datums en welke regel(s) matchten. Bij twijfel "onzeker", nooit verzonnen data.
-7. **Logging:** elke run (wat gesynct, hoeveel voorstellen), elke verzonden mail (aan wie, wanneer), elk gebruik van een link (wanneer, user agent), elke feedback en elke Claude-call (input-referenties, output, model) worden opgeslagen.
+7. **Logging:** elke run (wat gesynct, hoeveel voorstellen), elk gebruik van een link (wanneer, user agent), elke feedback en elke Claude-call (input-referenties, output, model) worden opgeslagen.
 8. **GDPR:** stuur zo weinig mogelijk persoonsgegevens naar Claude. Pseudonimiseer waar het kan (interne ID's in plaats van namen). Het dashboard toont klantdata, dus mails alleen naar interne adressen van het kantoor en hosting in de EU.
 9. **Geen secrets en geen echte klantdata in de repo.** Keys in `.env.local` (staat in `.gitignore`), testdata is verzonnen of geanonimiseerd.
 10. **De link is een sleutel.** Wie de link heeft, ziet de dossiers (ook na doorsturen, en dat is gewenst). Daarom:
@@ -130,7 +130,7 @@ Belangrijk: bankboekingen hebben **geen IBAN van de tegenpartij en geen gestruct
 
 Elk voorstel op het dashboard: dossier, partij, bedrag, betrokken boekingen/posten, score, reden en een exacte boekingsinstructie voor de inputter. Verschillen onder de drempel (default €1) worden verborgen.
 
-**Pilot:** 2 testdossiers, aangeleverd door Calculare. Meet het percentage terechte voorstellen. Dossiernamen en `admId`'s horen niet in de repo (zie harde regel 9).
+**Pilot:** 2 testdossiers, aangeleverd door Calculare. Meet het percentage terechte voorstellen: vóór de eerste aflevering tegen de referentiesets, daarna via de feedback van het kantoor. Dossiernamen en `admId`'s horen niet in de repo (zie harde regel 9).
 
 ## Buiten scope (tot Calculare erom vraagt)
 
@@ -181,7 +181,8 @@ src/
       client.ts                   Messages API-wrapper + logging naar llmCalls
       resolve-match.ts            prompt, JSON-schema, batching
       cache.ts                    hash van input → eerder antwoord
-    proposals/                    fingerprint, opslaan, impliciete feedback (outcomes)
+    settings/                     matching-instellingen per dossier (default-rij + eigen rij)
+    proposals/                    inputs voor de matching, fingerprint, opslaan, impliciete feedback (outcomes)
     links/                        tokens maken, hashen, valideren, intrekken
     feedback/                     feedback opslaan en omzetten naar voorbeelden/drempels
     mail/                         versturen (link per verantwoordelijke, toewijsmail beheerder)
@@ -196,19 +197,21 @@ docs/                             opdracht, API-notities, beslissingen
 **Tabellen (grote lijnen):**
 - Gesynct (read-model): `dossiers`, `journals`, `ledgers`, `parties` (klanten + leveranciers), `bookingLines` (alleen financiële dagboeken), `openItems`
 - Sync-status: `syncState` (per dossier en entiteit de `ModifiedSince`-cursor; `null` = volledig ophalen). Open posten zijn een volledige snapshot per run: wat niet meer terugkomt krijgt `closedAt`.
-- Eigen: `responsibles` (naam, e-mail = de configuratie van toegelaten adressen) + `dossiers.responsibleId` (nullable, één verantwoordelijke per dossier, de sync raakt het niet aan), `settings` (drempels per dossier, met default), `proposals` (voorstellen van de laatste run, op `fingerprint`), `proposalFeedback`, `proposalOutcomes`, `accessLinks` (hash van token, verantwoordelijke, geldig tot, ingetrokken), `linkAccessLog`, `llmCalls` (log + cache), `runs` (log van elke run en elke verzonden mail)
+- Eigen: `responsibles` (naam, e-mail = de configuratie van toegelaten adressen) + `dossiers.responsibleId` (nullable, één verantwoordelijke per dossier, de sync raakt het niet aan), `settings` (drempels per dossier, met default), `proposals` (voorstellen van de laatste run, op `fingerprint`), `proposalFeedback`, `proposalOutcomes`, `accessLinks` (hash van token, verantwoordelijke, geldig tot, ingetrokken), `linkAccessLog`, `llmCalls` (log + cache), `runs` (log van elke run + lock; verzonden mails worden niet gelogd)
 
 ## Volgorde van bouwen
 
 1. Sync van `opentransactions` + `parties` + `dossiers`
 2. Regel 1 (eerst zonder Claude) + `scripts/nightly.ts` + `proposals` met fingerprint
-3. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` → eerste link manueel naar het kantoor (pilot)
+3. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` (eerst enkel intern gebruikt door de ontwikkelaar)
 4. Claude-stap (`llm/`, triage, validatie) op regel 1
 5. Impliciete feedback (outcomes) in de sync
-6. Sync van `bookingtransactions` (financiële dagboeken) → regels 2 en 3
+6. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (met Claude-stap) → **eerste link manueel naar het kantoor (pilot)**
 7. Mail + route + scheduler; detectie van nieuwe dossiers + toewijsmail naar de beheerder
 8. Feedback benutten (voorbeelden in de prompt, drempels bijstellen)
 9. Beheerscherm (tot dan via `db:studio`)
+
+**Eerste aflevering (beslist 26 nov 2026):** Calculare krijgt pas een link als alle drie de regels werken. Ze hebben weinig tijd: de eerste aflevering moet meteen tonen dat Ditto veel tijd bespaart, en dat doet regel 1 alleen niet. Gevolg: tot dan is er geen feedback van het kantoor. De kwaliteit meten we intussen tegen de referentiesets (`.api-samples/testsets/*-resultaat.md`, gitignored), en de Claude-stap start zonder few-shot voorbeelden uit feedback (harde regel 12b komt pas na de pilot).
 
 ## Conventies
 
@@ -226,6 +229,7 @@ docs/                             opdracht, API-notities, beslissingen
 Nog in te vullen na het scaffolden (dev, build, lint, test).
 
 - Nachtelijke job lokaal: `npx tsx --env-file=.env.local scripts/nightly.ts`
+- Tests: `npm test` (eenmalig) of `npm run test:watch`. Unit tests staan naast de code (`*.test.ts`), met verzonnen testdata.
 
 - Database lokaal: `docker compose up -d`; migraties: `npm run db:generate` / `npm run db:migrate`; bekijken: `npm run db:studio`
 - Adsolut-login: `npx tsx --env-file=.env.local scripts/adsolut-auth.ts` (`refresh` als argument om te verversen)
@@ -249,6 +253,8 @@ Niet op gokken; vraag het na of markeer met `TODO(open vraag)`.
 - Open posten in vreemde munt (USD, GBP, DKK, … in de testdata): staat `totalAmount` dan in euro of in de vreemde munt? Tot dan negeert de matching ze.
 - Twee dossiers in `administrations` geven op elke `/acc/v1`-call 404 "Failed to retrieve harbour source for administration (MasterAdministrations)". Welke dossiers zijn dat, en horen ze bij de pilot?
 - Verwijderingen in Adsolut (bv. geschrapte bankboeking) zijn niet zichtbaar via `ModifiedSince`. Periodieke volledige sync die verdwenen rijen opruimt?
+- Deelbetalingen in regel 1: wil Calculare voorstellen als "punt betaling X af met factuur Y, er blijft €… open"? Regel 1 zoekt nu enkel groepen die binnen `maxDifferenceCents` sluiten. In de referentie van testdossier 1 (Claude, 23/11) was dit het grootste deel van de gemiste rijen (53 van 55 "middel"). Pas bouwen als Calculare erom vraagt.
+- Betaling bij een andere partij dan de factuur (klant betaalt via een ander bedrijf, of verkeerd geboekt): 5 rijen in de referentie van testdossier 1, waarvan 3 "hoog". Valt buiten regel 1 (enkel binnen één partij). Eigen regel met eigen risico's (koppelen over partijen heen op bedrag): pas bouwen als Calculare erom vraagt.
 - Startwaarden voor `highThreshold` en `lowThreshold` in de triage: bepalen tijdens de pilot.
 
 ## Persoonlijke voorkeuren

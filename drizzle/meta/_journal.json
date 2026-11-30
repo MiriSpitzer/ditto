@@ -22,6 +22,27 @@
       "when": 1795525353908,
       "tag": "0002_jazzy_molecule_man",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795687907704,
+      "tag": "0003_sticky_ultimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795689227370,
+      "tag": "0004_panoramic_puppet_master",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795689236949,
+      "tag": "0005_default-settings",
+      "breakpoints": true
     }
   ]
 }

@@ -12,8 +12,9 @@ import { administrations } from "@/src/lib/adsolut/schemas";
 
 export type DossierSyncResult = {
   total: number;
-  /** Nieuw in deze run: nog niet toegewezen en niet geactiveerd. */
-  created: { id: number; name: string }[];
+  /** Id's van de dossiers die nieuw zijn in deze run: nog niet toegewezen en niet geactiveerd.
+   *  Enkel id's, geen namen: dit rapport komt in `runs.report`. */
+  created: number[];
 };
 
 export async function syncDossiers(): Promise<DossierSyncResult> {
@@ -41,10 +42,10 @@ export async function syncDossiers(): Promise<DossierSyncResult> {
       target: dossiers.sourceId,
       set: { name: sql`excluded."name"`, syncedAt: sql`excluded."syncedAt"` },
     })
-    .returning({ id: dossiers.id, sourceId: dossiers.sourceId, name: dossiers.name });
+    .returning({ id: dossiers.id, sourceId: dossiers.sourceId });
 
   return {
     total: saved.length,
-    created: saved.filter((d) => !known.has(d.sourceId)).map(({ id, name }) => ({ id, name })),
+    created: saved.filter((d) => !known.has(d.sourceId)).map((d) => d.id),
   };
 }

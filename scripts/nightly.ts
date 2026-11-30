@@ -7,12 +7,12 @@ import { db } from "../db";
 import { runNightly } from "../src/lib/jobs/nightly";
 
 async function main(): Promise<number> {
-  const report = await runNightly();
+  const report = await runNightly("script");
   const { dossiers, results } = report.sync;
   const seconds = ((report.finishedAt.getTime() - report.startedAt.getTime()) / 1000).toFixed(1);
 
   console.log(`Dossiers in Adsolut: ${dossiers.total}, nieuw: ${dossiers.created.length}` +
-    (dossiers.created.length ? ` (id ${dossiers.created.map((d) => d.id).join(", ")}: nog niet toegewezen)` : ""));
+    (dossiers.created.length ? ` (id ${dossiers.created.join(", ")}: nog niet toegewezen)` : ""));
   if (results.length === 0) console.log("Geen dossiers met syncEnabled = true.");
 
   for (const r of results) {
@@ -30,9 +30,23 @@ async function main(): Promise<number> {
       `${o.closeSkipped ? ", sluiten overgeslagen: lege snapshot" : ""})`,
     );
   }
-  console.log(`Klaar in ${seconds}s.`);
 
-  return results.every((r) => r.ok) ? 0 : 1;
+  for (const m of report.matching) {
+    if (!m.ok) {
+      console.log(`✖ matching dossier ${m.dossierId}: ${m.error}`);
+      continue;
+    }
+    const r = m.result;
+    console.log(
+      `✔ matching dossier ${m.dossierId}: ${r.openItems} open posten (EUR) → ` +
+      `voorstellen ${r.proposals}, twijfel ${r.doubts} (nieuw ${r.created}), ` +
+      `opgelost ${r.resolved}, niet meer actueel ${r.stale}` +
+      ` [kandidatengrens ${r.stats.candidateCapHits}×, dubbelzinnig ${r.stats.ambiguousStops}×]`,
+    );
+  }
+  console.log(`Run ${report.runId}: ${report.status}, klaar in ${seconds}s.`);
+
+  return report.status === "succeeded" ? 0 : 1;
 }
 
 main()
