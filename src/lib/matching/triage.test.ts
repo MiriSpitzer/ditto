@@ -18,6 +18,12 @@ describe("triage", () => {
     expect(triage(g(39, true), thresholds)).toBeNull();
   });
 
+  it("requiresReview is nooit een voorstel, maar valt ook niet weg boven low", () => {
+    expect(triage({ ...g(100), requiresReview: true }, thresholds)).toBe("doubt");
+    expect(triage({ ...g(39), requiresReview: true }, thresholds)).toBeNull();
+    expect(triage({ ...g(100), requiresReview: false }, thresholds)).toBe("proposal");
+  });
+
   it("low = high: geen twijfelzone", () => {
     const same = { highThreshold: 60, lowThreshold: 60 };
     expect(triage(g(60), same)).toBe("proposal");

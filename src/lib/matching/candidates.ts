@@ -19,6 +19,8 @@ export const POINTS = {
   unique: 20,          // geen andere groep voor dezelfde betaling
   recent: 10,          // alle facturen ten laatste op de betaaldatum en binnen RECENT_DAYS ervoor
   perExtraItem: -5,    // per post boven 1 betaling + 1 factuur
+  nameFull: 30,        // regels 2/3: alle betekenisvolle woorden van de partijnaam staan in de omschrijving
+  namePartial: 15,     // regels 2/3: een deel van die woorden
 } as const;
 
 export type Criterion = keyof typeof POINTS;
@@ -31,6 +33,8 @@ const LABELS: Record<Criterion, string> = {
   unique: "enige mogelijke combinatie",
   recent: "factuurdatum kort voor de betaling",
   perExtraItem: "meerdere posten",
+  nameFull: "naam in omschrijving",
+  namePartial: "naam gedeeltelijk in omschrijving",
 };
 
 /** Een open post zoals de matching hem nodig heeft (losgekoppeld van het databaseschema). */
@@ -203,4 +207,97 @@ function differencePoints(differenceCents: number, maxDifferenceCents: number): 
 /** Leesbare reden voor het dashboard, bv. "bedrag sluit exact, enige mogelijke combinatie". */
 export function describeScore(details: ScoreDetail[]): string {
   return details.map((d) => LABELS[d.criterion]).join(", ");
+}
+
+// ---------- Banklijn ↔ factuur (regels 2 en 3) ----------
+
+/** Een banklijn zoals de matching hem nodig heeft (losgekoppeld van het databaseschema). */
+export type BankLine = {
+  lineKey: string; // bookingLines.lineKey: vaste sleutel op inhoud
+  journalCode: string | null;
+  documentNumber: string; // uittrekselnummer
+  documentDate: Date;
+  ledgerNumber: string; // huidige rekening, bv. "604000" of "499000"
+  description: string | null;
+  signedCents: number; // debet +, credit −
+};
+
+/** Woorden die in veel firmanamen voorkomen en dus niets zeggen over welke partij het is. */
+const NAME_STOPWORDS = new Set([
+  // rechtsvormen
+  "nv", "bv", "bvba", "sa", "srl", "sprl", "vzw", "asbl", "cv", "cvba", "scrl", "comm", "commv", "vof", "snc",
+  "gcv", "scs", "ltd", "gmbh", "inc", "llc", "sarl", "sas", "plc",
+  // lidwoorden en verbindingswoorden
+  "de", "het", "den", "der", "van", "en", "et", "la", "le", "les", "du", "des", "the", "and", "und",
+  // algemene firmawoorden
+  "group", "groep", "groupe", "belgium", "belgie", "belgique", "international", "services", "service", "company",
+]);
+
+/** Betekenisvolle woorden van een naam: minstens 3 tekens, geen getal, geen stopwoord. */
+export function nameTokens(name: string): Set<string> {
+  return new Set(
+    normalizeText(name).trim().split(" ")
+      .filter((t) => t.length >= 3 && !/^\d+$/.test(t) && !NAME_STOPWORDS.has(t)),
+  );
+}
+
+/**
+ * Staat de partijnaam in de vrije tekst? Woorden worden als geheel vergeleken ("kroon" ≠ "kroonluchter").
+ * - "full": alle betekenisvolle woorden van de naam staan erin ("Colruyt Group NV" ↔ "COLRUYT 1234 HALLE")
+ * - "partial": een deel ervan ("Brasserie De Kroon BV" ↔ "KROON GENT")
+ * - null: geen enkel woord, of de naam heeft geen betekenisvolle woorden
+ */
+export function nameMatch(description: string | null, name: string | null): "full" | "partial" | null {
+  if (!description || !name) return null;
+  const wanted = nameTokens(name);
+  if (wanted.size === 0) return null;
+  const text = new Set(normalizeText(description).trim().split(" "));
+  const found = [...wanted].filter((t) => text.has(t)).length;
+  if (found === wanted.size) return "full";
+  return found > 0 ? "partial" : null;
+}
+
+/**
+ * Score voor één banklijn tegenover één factuur/creditnota (regels 2 en 3).
+ * `requiresReview`: zonder naam en zonder referentie is een gelijk bedrag te weinig voor een zeker
+ * voorstel (kandidaten komen van alle partijen, niet van één). Triage maakt er dan hoogstens twijfel van.
+ * `null` als het verschil te groot is, of als er een verschil is zonder naam of referentie:
+ * dan is het vrijwel zeker toeval (veel open facturen, één ervan ligt al gauw binnen de drempel).
+ */
+export function scoreBankLine(
+  group: { line: BankLine; invoice: MatchItem; partyName: string | null; alternatives: number },
+  settings: Pick<MatchSettings, "maxDifferenceCents">,
+): (MatchScore & { requiresReview: boolean }) | null {
+  const { line, invoice, partyName, alternatives } = group;
+  const differenceCents = line.signedCents + invoice.signedCents;
+  if (Math.abs(differenceCents) > settings.maxDifferenceCents) return null;
+
+  const details: ScoreDetail[] = [];
+  const add = (criterion: Criterion, points: number = POINTS[criterion]) => details.push({ criterion, points });
+
+  if (differenceCents === 0) add("exactAmount");
+  else add("smallDifference", differencePoints(differenceCents, settings.maxDifferenceCents));
+
+  const reference = mentionsInvoice(line.description, invoice) !== null;
+  if (reference) add("referenceAll");
+
+  const name = nameMatch(line.description, partyName);
+  if (name === "full") add("nameFull");
+  if (name === "partial") add("namePartial");
+
+  const evidence = reference || name !== null;
+  if (!evidence && differenceCents !== 0) return null;
+
+  if (alternatives === 0) add("unique");
+
+  const before = line.documentDate.getTime() - invoice.documentDate.getTime();
+  if (before >= 0 && before <= RECENT_DAYS * DAY_MS) add("recent");
+
+  const total = details.reduce((sum, d) => sum + d.points, 0);
+  return {
+    score: Math.max(0, Math.min(100, total)),
+    differenceCents,
+    details,
+    requiresReview: !evidence,
+  };
 }

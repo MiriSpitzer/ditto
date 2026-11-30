@@ -61,11 +61,59 @@ function buildUrl(path: string, query: Query = {}): URL {
 async function getJson(url: URL): Promise<unknown> {
   // De bearer token gaat enkel naar de Adsolut-host, ook als een next-link elders naartoe zou wijzen.
   if (url.origin !== BASE.origin) throw new Error(`Geweigerd: ${url.origin} is niet de Adsolut-API`);
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${await accessToken()}`, Accept: "application/json" },
-  });
-  if (!res.ok) throw new Error(`GET ${url.pathname} -> ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return res.json();
+
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${await accessToken()}`, Accept: "application/json" },
+      });
+    } catch (e) {
+      // Netwerkfout (verbinding verbroken, time-out): ook tijdelijk, dus opnieuw proberen.
+      const delay = retryDelayMs(attempt, null);
+      if (delay === null) throw e;
+      console.warn(`[adsolut] GET ${url.pathname}: netwerkfout, nieuwe poging over ${delay / 1000}s`);
+      await sleep(delay);
+      continue;
+    }
+
+    if (res.ok) return res.json();
+
+    const delay = isRetryableStatus(res.status) ? retryDelayMs(attempt, res.headers.get("Retry-After")) : null;
+    if (delay === null) {
+      throw new Error(`GET ${url.pathname} -> ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    }
+    await res.body?.cancel(); // antwoord niet nodig; verbinding vrijgeven
+    console.warn(`[adsolut] GET ${url.pathname} -> ${res.status}, nieuwe poging over ${delay / 1000}s`);
+    await sleep(delay);
+  }
+}
+
+// ---------- Opnieuw proberen ----------
+
+/** Wachttijd vóór poging 2, 3 en 4. Daarna geeft de client op. */
+export const RETRY_DELAYS_MS = [1_000, 4_000, 10_000];
+/** Langer dan dit wachten we nooit, ook niet als de server via Retry-After meer vraagt. */
+const MAX_RETRY_AFTER_MS = 60_000;
+
+/** Tijdelijke fouten: te veel verzoeken (429) en serverfouten. 4xx zoals 401/404 lossen zichzelf niet op. */
+export function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+/**
+ * Wachttijd na mislukte poging `attempt` (0 = eerste poging), of `null` = opgeven.
+ * Vraagt de server via Retry-After (in seconden) langer te wachten, dan volgen we dat (tot een maximum).
+ */
+export function retryDelayMs(attempt: number, retryAfter: string | null): number | null {
+  const base = RETRY_DELAYS_MS[attempt];
+  if (base === undefined) return null;
+  const seconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) : 0;
+  return Math.min(Math.max(base, seconds * 1000), MAX_RETRY_AFTER_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function parse<S extends z.ZodType>(schema: S, data: unknown, path: string): z.output<S> {

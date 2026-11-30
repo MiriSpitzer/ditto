@@ -7,10 +7,11 @@ import type { MatchSettings } from "./candidates";
 
 export type TriageKind = "proposal" | "doubt";
 
-type Triageable = { score: { score: number }; tie: boolean };
+type Triageable = { score: { score: number }; tie: boolean; requiresReview?: boolean };
 
 /**
- * - score ≥ highThreshold → voorstel, behalve bij een tie (gelijke score met een botsende groep): twijfel.
+ * - score ≥ highThreshold → voorstel, behalve bij een tie (gelijke score met een botsende groep)
+ *   of `requiresReview` (regels 2/3: geen naam en geen referentie): dan twijfel.
  * - score < lowThreshold → weg (`null`).
  * - daartussen → twijfel.
  */
@@ -23,7 +24,7 @@ export function triage(
   }
   const { score } = group.score;
   if (score < settings.lowThreshold) return null;
-  if (score >= settings.highThreshold && !group.tie) return "proposal";
+  if (score >= settings.highThreshold && !group.tie && !group.requiresReview) return "proposal";
   return "doubt";
 }
 

@@ -53,12 +53,14 @@ export const runs = pgTable("runs", {
 
 export type SyncEntity =
   | "accountingPeriods" | "journals" | "ledgers"
-  | "customers" | "suppliers" | "bookingTransactions";
+  | "customers" | "suppliers"
+  | `bookingTransactions:${string}`; // cursor per financieel dagboek (journal sourceId)
 
 export const syncState = pgTable("syncState", {
   dossierId: dossierId(),
   entity: text().$type<SyncEntity>().notNull(),
   modifiedSince: timestamp(tz),
+  lastFullSyncAt: timestamp(tz), // laatste volledige sync (voor de wekelijkse controle op verwijderingen)
   updatedAt: timestamp(tz).defaultNow().notNull(),
 }, (t) => [primaryKey({ columns: [t.dossierId, t.entity] })]);
 
@@ -153,20 +155,27 @@ export const bookingTransactions = pgTable("bookingTransactions", {
   syncedAt: syncedAt(),
 }, (t) => [unique().on(t.dossierId, t.sourceId)]);
 
-
+// Lijnen hebben geen eigen id in de API: bij elke wijziging van het uittreksel
+// worden de lijnen verwijderd en opnieuw ingevoegd (in één transactie).
 export const bookingLines = pgTable("bookingLines", {
-  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  id: integer().primaryKey().generatedAlwaysAsIdentity(), // wijzigt bij elke sync van het uittreksel
   dossierId: dossierId(),
   bookingTransactionId: integer().notNull()
     .references(() => bookingTransactions.id, { onDelete: "cascade" }),
-  lineNumber: integer().notNull(),
+  lineNumber: integer().notNull(), // positie in lines[]: verschuift als Adsolut een lijn toevoegt of verwijdert
+  // Vaste sleutel op inhoud: uittreksel # rekening # richting # bedrag # hash(omschrijving) # volgnummer.
+  // Blijft gelijk als andere lijnen wijzigen; verdwijnt als deze lijn omgeboekt of aangepast wordt.
+  lineKey: text().notNull(),
   ledgerSourceId: uuid().notNull(),
   direction: direction().notNull(),
   amountCents: bigint({ mode: "number" }).notNull(),
   partyKind: partyKind(),
   partySourceId: uuid(),
   description: text(),
-}, (t) => [unique().on(t.bookingTransactionId, t.lineNumber)]);
+}, (t) => [
+  unique().on(t.bookingTransactionId, t.lineNumber),
+  unique("bookingLines_dossier_lineKey").on(t.dossierId, t.lineKey),
+]);
 
 // ---------- Instellingen (drempels per dossier) ----------
 
@@ -197,7 +206,7 @@ export const proposals = pgTable("proposals", {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   dossierId: dossierId(),
   fingerprint: text().notNull().unique(), // hash(regel + dossier + gesorteerde sourceId's)
-  rule: text().$type<"openPayments">().notNull(), // regels 2 en 3 komen er later bij
+  rule: text().$type<"openPayments" | "paymentInCosts" | "suspenseAccount">().notNull(),
   kind: proposalKind().notNull(),       // na triage: voorstel of twijfel
   partyKind: partyKind().notNull(),
   partySourceId: uuid().notNull(),
@@ -212,8 +221,17 @@ export const proposals = pgTable("proposals", {
   resolvedAt: timestamp(tz),            // alle posten afgepunt in Adsolut (closedAt)
 });
 
+// Elke rij is ofwel een open post (regel 1, en de factuurkant van regels 2 en 3),
+// ofwel een banklijn (regels 2 en 3). Een banklijn heeft geen vast id: we verwijzen via
+// bookingLines.lineKey, zonder foreign key (lijnen worden bij elke sync vervangen).
 export const proposalItems = pgTable("proposalItems", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
   proposalId: integer().notNull().references(() => proposals.id, { onDelete: "cascade" }),
-  openItemId: integer().notNull().references(() => openItems.id),
-  role: text().$type<"payment" | "invoice">().notNull(), // creditnota telt als "invoice"
-}, (t) => [primaryKey({ columns: [t.proposalId, t.openItemId] })]);
+  openItemId: integer().references(() => openItems.id),
+  bookingLineKey: text(),
+  role: text().$type<"payment" | "invoice" | "bankLine">().notNull(), // creditnota telt als "invoice"
+}, (t) => [
+  unique("proposalItems_proposal_openItem").on(t.proposalId, t.openItemId),
+  unique("proposalItems_proposal_bookingLine").on(t.proposalId, t.bookingLineKey),
+  check("proposalItems_one_source", sql`(${t.openItemId} IS NULL) <> (${t.bookingLineKey} IS NULL)`),
+]);

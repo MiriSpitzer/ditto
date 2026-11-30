@@ -126,11 +126,13 @@ Belangrijk: bankboekingen hebben **geen IBAN van de tegenpartij en geen gestruct
 
 1. **Open betalingen tegenover open facturen:** een open `Payment`-post en een open `Invoice`/`CreditNote`-post van dezelfde partij, met hetzelfde bedrag (of een som van facturen), `ogm` of documentnummer in de mededeling, binnen het datumvenster. *Claude bij twijfel:* deelbetalingen, één betaling voor meerdere facturen, kleine verschillen (korting, bankkosten).
 2. **Betaling rechtstreeks in kosten:** een banklijn op klasse 6 (zonder partij) terwijl er een open aankoopfactuur is met hetzelfde bedrag, bij een leverancier waarvan de naam in de `description` voorkomt. Voorstel: via de leverancier boeken + afpunten. (Het restaurantvoorbeeld moet hier gevonden worden.) *Claude bij twijfel:* de leverancier herkennen uit vrije tekst (bv. `COLRUYT 1234 HALLE` ↔ "Colruyt Group NV").
-3. **Wachtrekening (499):** per lijn op 499 een open factuur zoeken op bedrag, `ogm`/documentnummer in de mededeling en naam. Geen match → "vragen aan klant". *Claude bij twijfel:* vrije tekst zonder duidelijke referentie, meerdere kandidaten met hetzelfde bedrag.
+3. **Wachtrekening (499):** per lijn op 499 een open factuur (klant of leverancier) zoeken op bedrag, `ogm`/documentnummer in de mededeling en naam. Geen match → geen voorstel: Ditto stelt geen "vraag aan de klant" (beslist 30 nov 2026; het kantoor merkt zelf wanneer te veel posten openstaan). *Claude bij twijfel:* vrije tekst zonder duidelijke referentie, meerdere kandidaten met hetzelfde bedrag.
 
 Elk voorstel op het dashboard: dossier, partij, bedrag, betrokken boekingen/posten, score, reden en een exacte boekingsinstructie voor de inputter. Verschillen onder de drempel (default €1) worden verborgen.
 
 **Pilot:** 2 testdossiers, aangeleverd door Calculare. Meet het percentage terechte voorstellen: vóór de eerste aflevering tegen de referentiesets, daarna via de feedback van het kantoor. Dossiernamen en `admId`'s horen niet in de repo (zie harde regel 9).
+
+**De testdossiers zijn ex-klanten** (het kantoor voert hun boekhouding niet meer): de data stopt (laatste uittreksels sep/okt 2026) en er wordt niets meer geboekt of afgepunt. Goed voor sync, matching en vergelijking met referentiesets; niet bruikbaar om impliciete feedback, de stabiliteit van open-post-id's over dagen of de werkwijze van het kantoor te testen. Openstaande posten en 499-lijnen kunnen gewoon onafgewerkt zijn omdat het werk stopte, niet omdat de matching van Adsolut ze miste.
 
 ## Buiten scope (tot Calculare erom vraagt)
 
@@ -201,17 +203,17 @@ docs/                             opdracht, API-notities, beslissingen
 
 ## Volgorde van bouwen
 
-1. Sync van `opentransactions` + `parties` + `dossiers`
-2. Regel 1 (eerst zonder Claude) + `scripts/nightly.ts` + `proposals` met fingerprint
-3. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` (eerst enkel intern gebruikt door de ontwikkelaar)
-4. Claude-stap (`llm/`, triage, validatie) op regel 1
+1. Sync van `opentransactions` + `parties` + `dossiers` (klaar)
+2. Regel 1 (eerst zonder Claude) + `scripts/nightly.ts` + `proposals` met fingerprint (klaar)
+3. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (zonder Claude)
+4. Claude-stap (`llm/`, validatie) op de twijfelgevallen van alle drie de regels, in één batch per dossier (zoals het straks draait: eerst code, dan AI)
 5. Impliciete feedback (outcomes) in de sync
-6. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (met Claude-stap) → **eerste link manueel naar het kantoor (pilot)**
+6. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` → **eerste link manueel naar het kantoor (pilot)**
 7. Mail + route + scheduler; detectie van nieuwe dossiers + toewijsmail naar de beheerder
 8. Feedback benutten (voorbeelden in de prompt, drempels bijstellen)
 9. Beheerscherm (tot dan via `db:studio`)
 
-**Eerste aflevering (beslist 26 nov 2026):** Calculare krijgt pas een link als alle drie de regels werken. Ze hebben weinig tijd: de eerste aflevering moet meteen tonen dat Ditto veel tijd bespaart, en dat doet regel 1 alleen niet. Gevolg: tot dan is er geen feedback van het kantoor. De kwaliteit meten we intussen tegen de referentiesets (`.api-samples/testsets/*-resultaat.md`, gitignored), en de Claude-stap start zonder few-shot voorbeelden uit feedback (harde regel 12b komt pas na de pilot).
+**Eerste aflevering (beslist 26 nov 2026, volgorde bijgesteld 30 nov 2026):** Calculare krijgt pas een link als alle drie de regels werken. Ze hebben weinig tijd: de eerste aflevering moet meteen tonen dat Ditto veel tijd bespaart, en dat doet regel 1 alleen niet. Het dashboard wordt pas gebouwd als de drie regels en de Claude-stap klaar zijn. Gevolg: tot dan is er geen feedback van het kantoor en geen dashboard om voorstellen te bekijken. De kwaliteit meten we intussen tegen de referentiesets (`.api-samples/testsets/*-resultaat.md`, gitignored), en de Claude-stap start zonder few-shot voorbeelden uit feedback (harde regel 12b komt pas na de pilot).
 
 ## Conventies
 
@@ -247,7 +249,8 @@ Niet op gokken; vraag het na of markeer met `TODO(open vraag)`.
 - Domein voor de links (nog niet gekozen).
 - Rate limits van de Adsolut-API (auth en REST zijn opgehelderd, zie boven).
 - Hoe actueel is de open-postensnapshot zonder de POST "on demand snapshot"? Moet de sync die eerst aanvragen?
-- Klopt het dat niet-toegewezen CODA-bankregels op wachtrekening 499010 komen? Nog niet gezien in de testdata.
+- Niet-toegewezen CODA-bankregels komen op wachtrekening 499010 ("Wachtrekening coda", gekoppeld aan de bankdagboeken): gezien in testdossier 4 (8 lijnen). Maar ook 499000 ("Wachtrekening", niet gekoppeld) wordt gebruikt, wellicht als een inputter met de hand parkeert. Regel 3 neemt daarom alle `499*`, enkel banklijnen zonder partij (technische 499-rekeningen zoals heropening of valutasaldo komen niet in bankdagboeken).
+- Hoe werkt het kantoor een lijn op 499 weg: door de banklijn zelf om te boeken, of (ook) via een diverse boeking? Ditto synct enkel financiële dagboeken: een lijn die via een diverse boeking is weggewerkt, lijkt nog open. Niet te zien in de testdossiers.
 - Wat is rekening 498 die in veel aankoopboekingen (CFAK) voorkomt?
 - Blijft `openTransactions[].id` stabiel tussen twee snapshots? Twee runs kort na elkaar: ja (0 nieuw, 0 gesloten). Over dagen nog te bevestigen via de nachtelijke runs; veel "nieuw" én "gesloten" tegelijk = id niet stabiel → upserten op `identifier`.
 - Open posten in vreemde munt (USD, GBP, DKK, … in de testdata): staat `totalAmount` dan in euro of in de vreemde munt? Tot dan negeert de matching ze.
@@ -256,6 +259,8 @@ Niet op gokken; vraag het na of markeer met `TODO(open vraag)`.
 - Deelbetalingen in regel 1: wil Calculare voorstellen als "punt betaling X af met factuur Y, er blijft €… open"? Regel 1 zoekt nu enkel groepen die binnen `maxDifferenceCents` sluiten. In de referentie van testdossier 1 (Claude, 23/11) was dit het grootste deel van de gemiste rijen (53 van 55 "middel"). Pas bouwen als Calculare erom vraagt.
 - Betaling bij een andere partij dan de factuur (klant betaalt via een ander bedrijf, of verkeerd geboekt): 5 rijen in de referentie van testdossier 1, waarvan 3 "hoog". Valt buiten regel 1 (enkel binnen één partij). Eigen regel met eigen risico's (koppelen over partijen heen op bedrag): pas bouwen als Calculare erom vraagt.
 - Startwaarden voor `highThreshold` en `lowThreshold` in de triage: bepalen tijdens de pilot.
+- Welke 1–2 **actieve** dossiers voor de pilot? Enkel daarmee ziet Calculare de tijdwinst en werkt (impliciete) feedback; de testdossiers zijn ex-klanten.
+- Mag Calculare de data van ex-klanten gebruiken voor de ontwikkeling van Ditto (GDPR: ander doel dan waarvoor ze bewaard wordt)? Te beantwoorden door het kantoor.
 
 ## Persoonlijke voorkeuren
 - Schrijf geen code in bestanden voordat je me daar geen expliciete toestemming voor vraagt. Ik wil alle code die je schrijft nakijken. Je mag het in het bestand zetten maar ik moet bevestigen met een klik.

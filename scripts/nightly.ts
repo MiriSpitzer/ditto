@@ -29,6 +29,12 @@ async function main(): Promise<number> {
       `open posten ${o.fetched} op ${o.period} (nieuw ${o.created}, heropend ${o.reopened}, gesloten ${o.closed}` +
       `${o.closeSkipped ? ", sluiten overgeslagen: lege snapshot" : ""})`,
     );
+    const b = r.bookings;
+    console.log(
+      `  dagboeken ${r.journals.fetched} (${mode(r.journals.full)}), rekeningen ${r.ledgers.fetched} (${mode(r.ledgers.full)}), ` +
+      `bankboekingen: ${b.journals} financiële dagboeken (${b.fullJournals} volledig), ` +
+      `${b.fetched} uittreksels, ${b.lines} lijnen, ${b.deleted} verwijderd`,
+    );
   }
 
   for (const m of report.matching) {
@@ -37,11 +43,18 @@ async function main(): Promise<number> {
       continue;
     }
     const r = m.result;
+    const s1 = r.stats.openPayments;
+    const s2 = r.stats.paymentInCosts;
+    const s3 = r.stats.suspenseAccount;
     console.log(
       `✔ matching dossier ${m.dossierId}: ${r.openItems} open posten (EUR) → ` +
       `voorstellen ${r.proposals}, twijfel ${r.doubts} (nieuw ${r.created}), ` +
-      `opgelost ${r.resolved}, niet meer actueel ${r.stale}` +
-      ` [kandidatengrens ${r.stats.candidateCapHits}×, dubbelzinnig ${r.stats.ambiguousStops}×]`,
+      `opgelost ${r.resolved}, niet meer actueel ${r.stale}`,
+    );
+    console.log(
+      `  regel 1: ${r.perRule.openPayments} groepen [kandidatengrens ${s1.candidateCapHits}×, dubbelzinnig ${s1.ambiguousStops}×]; ` +
+      `regel 2: ${r.perRule.paymentInCosts} groepen [${s2.lines} lijnen klasse 6, ${s2.withCandidates} met kandidaat]; ` +
+      `regel 3: ${r.perRule.suspenseAccount} groepen [${s3.lines} lijnen op 499, ${s3.withCandidates} met kandidaat]`,
     );
   }
   console.log(`Run ${report.runId}: ${report.status}, klaar in ${seconds}s.`);

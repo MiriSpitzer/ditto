@@ -1,7 +1,8 @@
 // Verzonnen testdata (harde regel 9): geen echte dossiers, partijen of bedragen.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MatchItem, MatchSettings } from "./candidates";
-import { MAX_CANDIDATES, formatCents, matchOpenPayments } from "./open-payments";
+import { formatCents } from "./format";
+import { MAX_CANDIDATES, matchOpenPayments } from "./open-payments";
 
 const settings: MatchSettings = {
   daysBefore: 365,

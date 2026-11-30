@@ -13,6 +13,7 @@ import {
   type AccountingPeriod,
 } from "@/src/lib/adsolut/schemas";
 import type { DossierRef } from "./state";
+import { excluded } from "./util";
 
 /** ~20 kolommen per rij: ruim onder de Postgres-limiet van 65 535 parameters per query. */
 const CHUNK = 1000;
@@ -152,8 +153,4 @@ function snapshotPeriod(periods: AccountingPeriod[], today: Date): AccountingPer
 /** endDate komt binnen als middernacht UTC: de hele dag hoort nog bij de periode. */
 function endOfDay(d: Date): Date {
   return new Date(d.getTime() + 24 * 60 * 60 * 1000 - 1);
-}
-
-function excluded(column: string) {
-  return sql.raw(`excluded."${column}"`);
 }

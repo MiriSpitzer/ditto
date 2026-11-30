@@ -19,6 +19,7 @@ import {
   type MatchScore,
   type MatchSettings,
 } from "./candidates";
+import { formatCents, formatDate } from "./format";
 
 /** Maximaal aantal posten aan de "veel"-kant van een groep. */
 export const MAX_GROUP = 5;
@@ -209,16 +210,3 @@ function label(i: MatchItem): string {
   return i.documentType === "Payment" ? "betaling" : i.documentType === "CreditNote" ? "creditnota" : "factuur";
 }
 
-/** dd/mm/jjjj in UTC (datums zijn middernacht UTC). */
-function formatDate(d: Date): string {
-  const iso = d.toISOString();
-  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
-}
-
-/** Eurocent → "€ 1.210,05", zonder floats. */
-export function formatCents(cents: number): string {
-  const sign = cents < 0 ? "-" : "";
-  const abs = Math.abs(cents);
-  const euros = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  return `${sign}€ ${euros},${String(abs % 100).padStart(2, "0")}`;
-}

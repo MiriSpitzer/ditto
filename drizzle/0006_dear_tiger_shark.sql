@@ -1,0 +1,1 @@
+ALTER TABLE "syncState" ADD COLUMN "lastFullSyncAt" timestamp with time zone;
