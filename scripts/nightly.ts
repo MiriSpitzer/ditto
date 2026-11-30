@@ -52,9 +52,10 @@ async function main(): Promise<number> {
       `opgelost ${r.resolved}, niet meer actueel ${r.stale}`,
     );
     console.log(
-      `  regel 1: ${r.perRule.openPayments} groepen [kandidatengrens ${s1.candidateCapHits}×, dubbelzinnig ${s1.ambiguousStops}×]; ` +
+      `  regel 1: ${r.perRule.openPayments} groepen [kandidatengrens ${s1.candidateCapHits}×, dubbelzinnig ${s1.ambiguousStops}×, deelbetalingen ${s1.partials}]; ` +
       `regel 2: ${r.perRule.paymentInCosts} groepen [${s2.lines} lijnen klasse 6, ${s2.withCandidates} met kandidaat]; ` +
-      `regel 3: ${r.perRule.suspenseAccount} groepen [${s3.lines} lijnen op 499, ${s3.withCandidates} met kandidaat]`,
+      `regel 3: ${r.perRule.suspenseAccount} groepen [${s3.lines} lijnen op 499, ${s3.withCandidates} met kandidaat]; ` +
+      `conflicten tussen regels: ${r.stats.conflicts.conflicts} (weggevallen ${r.stats.conflicts.dropped}, betwist ${r.stats.conflicts.contested})`,
     );
   }
   console.log(`Run ${report.runId}: ${report.status}, klaar in ${seconds}s.`);

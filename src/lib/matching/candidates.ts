@@ -21,6 +21,7 @@ export const POINTS = {
   perExtraItem: -5,    // per post boven 1 betaling + 1 factuur
   nameFull: 30,        // regels 2/3: alle betekenisvolle woorden van de partijnaam staan in de omschrijving
   namePartial: 15,     // regels 2/3: een deel van die woorden
+  partialPayment: 40,  // regel 1: bedrag sluit niet (rest open of te veel betaald), maar elke factuur is vermeld
 } as const;
 
 export type Criterion = keyof typeof POINTS;
@@ -35,6 +36,7 @@ const LABELS: Record<Criterion, string> = {
   perExtraItem: "meerdere posten",
   nameFull: "naam in omschrijving",
   namePartial: "naam gedeeltelijk in omschrijving",
+  partialPayment: "deelbetaling: bedrag sluit niet",
 };
 
 /** Een open post zoals de matching hem nodig heeft (losgekoppeld van het databaseschema). */
@@ -157,22 +159,24 @@ export type MatchScore = {
 /**
  * Score voor een groep (betalingen + facturen/creditnota's) van één partij.
  * `alternatives` = aantal andere groepen die voor dezelfde betaling(en) gevonden werden.
- * `null` als het verschil groter is dan maxDifferenceCents: dan is het geen kandidaat.
+ * `null` als het verschil groter is dan maxDifferenceCents: dan is het geen kandidaat,
+ * behalve bij `partial` (deelbetaling): de aanroeper garandeert dat elke factuur vermeld is.
  */
 export function scoreMatch(
-  group: { payments: MatchItem[]; invoices: MatchItem[]; alternatives: number },
+  group: { payments: MatchItem[]; invoices: MatchItem[]; alternatives: number; partial?: boolean },
   settings: Pick<MatchSettings, "maxDifferenceCents">,
 ): MatchScore | null {
-  const { payments, invoices, alternatives } = group;
+  const { payments, invoices, alternatives, partial = false } = group;
   if (payments.length === 0 || invoices.length === 0) return null;
 
   const differenceCents = [...payments, ...invoices].reduce((sum, i) => sum + i.signedCents, 0);
-  if (Math.abs(differenceCents) > settings.maxDifferenceCents) return null;
+  if (!partial && Math.abs(differenceCents) > settings.maxDifferenceCents) return null;
 
   const details: ScoreDetail[] = [];
   const add = (criterion: Criterion, points: number = POINTS[criterion]) => details.push({ criterion, points });
 
   if (differenceCents === 0) add("exactAmount");
+  else if (partial && Math.abs(differenceCents) > settings.maxDifferenceCents) add("partialPayment");
   else add("smallDifference", differencePoints(differenceCents, settings.maxDifferenceCents));
 
   const referenced = invoices.filter((inv) => payments.some((p) => mentionsInvoice(p.description, inv)));

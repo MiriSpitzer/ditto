@@ -67,17 +67,23 @@ async function getJson(url: URL): Promise<unknown> {
     try {
       res = await fetch(url, {
         headers: { Authorization: `Bearer ${await accessToken()}`, Accept: "application/json" },
+        // Ook het lezen van het antwoord valt onder deze time-out.
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      if (res.ok) return await res.json();
     } catch (e) {
-      // Netwerkfout (verbinding verbroken, time-out): ook tijdelijk, dus opnieuw proberen.
-      const delay = retryDelayMs(attempt, null);
-      if (delay === null) throw e;
-      console.warn(`[adsolut] GET ${url.pathname}: netwerkfout, nieuwe poging over ${delay / 1000}s`);
+      // Netwerkfout of time-out: tijdelijk, dus opnieuw proberen. Andere fouten (ongeldige JSON,
+      // mislukte token-refresh door een verlopen login) lossen zichzelf niet op.
+      const delay = isRetryableError(e) ? retryDelayMs(attempt, null) : null;
+      if (delay === null) {
+        if (isTimeout(e)) throw new Error(`GET ${url.pathname}: geen antwoord binnen ${REQUEST_TIMEOUT_MS / 1000}s`);
+        throw e;
+      }
+      const what = isTimeout(e) ? `geen antwoord binnen ${REQUEST_TIMEOUT_MS / 1000}s` : "netwerkfout";
+      console.warn(`[adsolut] GET ${url.pathname}: ${what}, nieuwe poging over ${delay / 1000}s`);
       await sleep(delay);
       continue;
     }
-
-    if (res.ok) return res.json();
 
     const delay = isRetryableStatus(res.status) ? retryDelayMs(attempt, res.headers.get("Retry-After")) : null;
     if (delay === null) {
@@ -90,6 +96,13 @@ async function getJson(url: URL): Promise<unknown> {
 }
 
 // ---------- Opnieuw proberen ----------
+
+/**
+ * Maximale duur van één verzoek (verbinden + antwoord lezen). Adsolut gaf soms pas na meer dan
+ * 5 minuten antwoord; zonder time-out houdt zo'n verzoek de hele nachtelijke run op.
+ * Slechtste geval per verzoek: 4 pogingen × 60 s + 15 s wachten ≈ 4 minuten, daarna faalt enkel dat dossier.
+ */
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 /** Wachttijd vóór poging 2, 3 en 4. Daarna geeft de client op. */
 export const RETRY_DELAYS_MS = [1_000, 4_000, 10_000];
@@ -110,6 +123,16 @@ export function retryDelayMs(attempt: number, retryAfter: string | null): number
   if (base === undefined) return null;
   const seconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) : 0;
   return Math.min(Math.max(base, seconds * 1000), MAX_RETRY_AFTER_MS);
+}
+
+/** Time-out (AbortSignal.timeout) of netwerkfout (fetch gooit dan een TypeError "fetch failed"). */
+export function isRetryableError(e: unknown): boolean {
+  const name = (e as { name?: unknown } | null)?.name;
+  return name === "TimeoutError" || name === "AbortError" || name === "TypeError";
+}
+
+function isTimeout(e: unknown): boolean {
+  return (e as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
 function sleep(ms: number): Promise<void> {

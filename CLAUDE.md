@@ -130,6 +130,8 @@ Belangrijk: bankboekingen hebben **geen IBAN van de tegenpartij en geen gestruct
 
 Elk voorstel op het dashboard: dossier, partij, bedrag, betrokken boekingen/posten, score, reden en een exacte boekingsinstructie voor de inputter. Verschillen onder de drempel (default €1) worden verborgen.
 
+**Deelbetalingen (regel 1, beslist 30 nov 2026):** een betaling die elke betrokken factuur vermeldt (factuurnummer of `ogm` in de omschrijving) maar waarvan het bedrag niet sluit, wordt een voorstel met de instructie "er blijft € … open" of "er is € … te veel betaald". Zonder vermelding geen voorstel (dan is het raden). Op het dashboard worden deelbetalingen **duidelijk anders getoond** (bv. andere kleur): herkenbaar aan het criterium `partialPayment` in `proposals.scoreDetails`. De boekhouder beslist zelf wat er met het verschil gebeurt; Ditto verzint geen reden.
+
 **Pilot:** 2 testdossiers, aangeleverd door Calculare. Meet het percentage terechte voorstellen: vóór de eerste aflevering tegen de referentiesets, daarna via de feedback van het kantoor. Dossiernamen en `admId`'s horen niet in de repo (zie harde regel 9).
 
 **De testdossiers zijn ex-klanten** (het kantoor voert hun boekhouding niet meer): de data stopt (laatste uittreksels sep/okt 2026) en er wordt niets meer geboekt of afgepunt. Goed voor sync, matching en vergelijking met referentiesets; niet bruikbaar om impliciete feedback, de stabiliteit van open-post-id's over dagen of de werkwijze van het kantoor te testen. Openstaande posten en 499-lijnen kunnen gewoon onafgewerkt zijn omdat het werk stopte, niet omdat de matching van Adsolut ze miste.
@@ -256,7 +258,7 @@ Niet op gokken; vraag het na of markeer met `TODO(open vraag)`.
 - Open posten in vreemde munt (USD, GBP, DKK, … in de testdata): staat `totalAmount` dan in euro of in de vreemde munt? Tot dan negeert de matching ze.
 - Twee dossiers in `administrations` geven op elke `/acc/v1`-call 404 "Failed to retrieve harbour source for administration (MasterAdministrations)". Welke dossiers zijn dat, en horen ze bij de pilot?
 - Verwijderingen in Adsolut (bv. geschrapte bankboeking) zijn niet zichtbaar via `ModifiedSince`. Periodieke volledige sync die verdwenen rijen opruimt?
-- Deelbetalingen in regel 1: wil Calculare voorstellen als "punt betaling X af met factuur Y, er blijft €… open"? Regel 1 zoekt nu enkel groepen die binnen `maxDifferenceCents` sluiten. In de referentie van testdossier 1 (Claude, 23/11) was dit het grootste deel van de gemiste rijen (53 van 55 "middel"). Pas bouwen als Calculare erom vraagt.
+- Deelbetalingen in regel 1: gebouwd (met bewijs, zie hierboven). Bij de eerste aflevering bevestigen dat Calculare zulke voorstellen nuttig vindt, en niet bewust wacht met afpunten tot alles betaald is.
 - Betaling bij een andere partij dan de factuur (klant betaalt via een ander bedrijf, of verkeerd geboekt): 5 rijen in de referentie van testdossier 1, waarvan 3 "hoog". Valt buiten regel 1 (enkel binnen één partij). Eigen regel met eigen risico's (koppelen over partijen heen op bedrag): pas bouwen als Calculare erom vraagt.
 - Startwaarden voor `highThreshold` en `lowThreshold` in de triage: bepalen tijdens de pilot.
 - Welke 1–2 **actieve** dossiers voor de pilot? Enkel daarmee ziet Calculare de tijdwinst en werkt (impliciete) feedback; de testdossiers zijn ex-klanten.

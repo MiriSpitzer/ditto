@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { RETRY_DELAYS_MS, isRetryableStatus, retryDelayMs } from "./client";
+import { RETRY_DELAYS_MS, isRetryableError, isRetryableStatus, retryDelayMs } from "./client";
+
+describe("isRetryableError", () => {
+  it("time-out en netwerkfout: opnieuw proberen", async () => {
+    const timeout = await new Promise<unknown>((resolve) => {
+      const signal = AbortSignal.timeout(1);
+      signal.addEventListener("abort", () => resolve(signal.reason));
+    });
+    expect(isRetryableError(timeout)).toBe(true); // echte TimeoutError van AbortSignal.timeout
+    expect(isRetryableError(new TypeError("fetch failed"))).toBe(true);
+  });
+
+  it("andere fouten niet: ongeldige JSON, mislukte login", () => {
+    expect(isRetryableError(new SyntaxError("Unexpected token <"))).toBe(false);
+    expect(isRetryableError(new Error("Token endpoint 400: invalid_grant"))).toBe(false);
+    expect(isRetryableError(null)).toBe(false);
+  });
+});
 
 describe("isRetryableStatus", () => {
   it("tijdelijke fouten wel, blijvende fouten niet", () => {
