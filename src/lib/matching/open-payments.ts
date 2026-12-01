@@ -63,10 +63,15 @@ export type OpenPaymentsStats = {
   partials: number;
 };
 
+/**
+ * `groups`: na de conflicten binnen de regel (één post, één groep).
+ * `candidates`: alle gescoorde groepen vóór die conflicten, ook de alternatieven die wegvielen.
+ * De Claude-stap kiest bij twijfel tussen zulke alternatieven (zie doubt-cases.ts).
+ */
 export function matchOpenPayments(
   items: MatchItem[],
   settings: MatchSettings,
-): { groups: MatchGroup[]; stats: OpenPaymentsStats } {
+): { groups: MatchGroup[]; candidates: MatchGroup[]; stats: OpenPaymentsStats } {
   const stats: OpenPaymentsStats = { parties: 0, candidateCapHits: 0, ambiguousStops: 0, partials: 0 };
 
   const byParty = new Map<string, MatchItem[]>();
@@ -77,14 +82,17 @@ export function matchOpenPayments(
   }
 
   const groups: MatchGroup[] = [];
+  const candidates: MatchGroup[] = [];
   for (const key of [...byParty.keys()].sort()) {
     const partyItems = byParty.get(key)!.sort((a, b) => a.id - b.id);
     if (!partyItems.some((i) => i.documentType === "Payment")) continue;
     if (!partyItems.some((i) => i.documentType !== "Payment")) continue;
     stats.parties++;
-    groups.push(...resolveConflicts(findGroups(partyItems, settings, stats)));
+    const found = findGroups(partyItems, settings, stats);
+    candidates.push(...found.map((g) => ({ ...g }))); // kopie: resolveConflicts zet `tie` op de gekozen groepen
+    groups.push(...resolveConflicts(found));
   }
-  return { groups, stats };
+  return { groups, candidates, stats };
 }
 
 // ---------- Zoeken ----------

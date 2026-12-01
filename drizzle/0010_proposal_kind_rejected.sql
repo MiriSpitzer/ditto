@@ -1,0 +1,1 @@
+ALTER TYPE "public"."proposalKind" ADD VALUE 'rejected';

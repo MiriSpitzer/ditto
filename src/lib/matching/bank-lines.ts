@@ -38,13 +38,17 @@ export type BankLineStats = {
   withCandidates: number; // waarvan met minstens één kandidaat-factuur (na het weglaten van toeval)
 };
 
+/**
+ * `groups`: na de conflicten binnen de regel (een lijn en een factuur elk in één groep).
+ * `candidates`: alle gescoorde groepen vóór die conflicten, ook de alternatieven die wegvielen.
+ */
 export function matchBankLines(
   rule: BankLineRule,
   lines: BankLine[],
   invoices: MatchItem[],
   partyName: (invoice: MatchItem) => string | null,
   settings: MatchSettings,
-): { groups: BankLineGroup[]; stats: BankLineStats } {
+): { groups: BankLineGroup[]; candidates: BankLineGroup[]; stats: BankLineStats } {
   const sortedLines = [...lines].sort((a, b) => a.lineKey.localeCompare(b.lineKey));
   const sortedInvoices = invoices
     .filter((i) => i.documentType === "Invoice" || i.documentType === "CreditNote")
@@ -83,7 +87,8 @@ export function matchBankLines(
     }
   }
 
-  return { groups: resolveConflicts(groups), stats };
+  const candidates = groups.map((g) => ({ ...g })); // kopie: resolveConflicts zet `tie` op de gekozen groepen
+  return { groups: resolveConflicts(groups), candidates, stats };
 }
 
 /**

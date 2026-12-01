@@ -4,6 +4,7 @@ import {
   POINTS,
   describeScore,
   invoiceCandidates,
+  expandReferenceRanges,
   mentionsInvoice,
   scoreMatch,
   toSignedCents,
@@ -76,6 +77,21 @@ describe("mentionsInvoice", () => {
     expect(mentionsInvoice("fact20260123", { documentNumber: "2026-0123", ogm: null })).toBeNull();
     expect(mentionsInvoice("fact 20260123", { documentNumber: "2026-0123", ogm: null })).toBe("documentNumber");
     expect(mentionsInvoice("factuur 260145", { documentNumber: "260145", ogm: null })).toBe("documentNumber");
+  });
+
+  it("verkorte reeks: 250936-37-38 vermeldt drie facturen", () => {
+    const desc = "Faktuur 250936-37-38 dank";
+    for (const nr of ["250936", "250937", "250938"]) {
+      expect(mentionsInvoice(desc, { documentNumber: nr, ogm: null })).toBe("documentNumber");
+    }
+    expect(mentionsInvoice(desc, { documentNumber: "250939", ogm: null })).toBeNull();
+    expect(mentionsInvoice("fact 250936/7 & 250940", { documentNumber: "250937", ogm: null })).toBe("documentNumber");
+  });
+
+  it("verkorte reeks: niet na een kort getal, niet bij een lang vervolg", () => {
+    expect(expandReferenceRanges("2026-03-04")).toBe("2026-03-04"); // datum: basis te kort
+    expect(expandReferenceRanges("ref 250936-3712")).toBe("ref 250936-3712"); // vervolg te lang
+    expect(expandReferenceRanges("+++123/4567/89012+++")).toBe("+++123/4567/89012+++");
   });
 
   it("geen toevallige treffers", () => {

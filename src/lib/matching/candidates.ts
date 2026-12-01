@@ -118,7 +118,8 @@ export function normalizeText(s: string): string {
 /**
  * Komt de factuur voor in de omschrijving van een betaling?
  * - ogm: de 12 cijfers, ongeacht opmaak ("+++123/4567/89012+++" of los).
- * - documentnummer: als heel woord (of reeks woorden), ook zonder voorloopnullen of scheidingstekens.
+ * - documentnummer: als heel woord (of reeks woorden), ook zonder voorloopnullen of scheidingstekens,
+ *   en in een verkorte reeks ("250936-37-38" vermeldt ook 250937 en 250938).
  */
 export function mentionsInvoice(
   description: string | null,
@@ -129,11 +130,23 @@ export function mentionsInvoice(
   const ogm = invoice.ogm?.replace(/\D/g, "");
   if (ogm && ogm.length === 12 && description.replace(/\D/g, "").includes(ogm)) return "ogm";
 
-  const text = normalizeText(description);
+  const text = normalizeText(expandReferenceRanges(description));
   for (const v of documentNumberVariants(invoice.documentNumber)) {
     if (text.includes(` ${v} `)) return "documentNumber";
   }
   return null;
+}
+
+/**
+ * Verkorte reeksen factuurnummers uitschrijven: "250936-37-38" → "250936-37-38 250937 250938".
+ * Enkel na een nummer van minstens 5 cijfers, met vervolgen van 1 tot 3 cijfers na "-", "/" of "&".
+ * Voegt enkel toe: de oorspronkelijke tekst blijft staan.
+ */
+export function expandReferenceRanges(text: string): string {
+  return text.replace(/\b(\d{5,})((?:\s?[-/&]\s?\d{1,3})+)\b/g, (match, base: string, rest: string) => {
+    const extra = (rest.match(/\d{1,3}/g) ?? []).map((s) => base.slice(0, base.length - s.length) + s);
+    return `${match} ${extra.join(" ")}`;
+  });
 }
 
 function documentNumberVariants(documentNumber: string): string[] {

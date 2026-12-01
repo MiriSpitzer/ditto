@@ -14,14 +14,21 @@ import { bookingLines, openItems, proposalItems, proposals } from "@/db/schema";
 import { describeScore } from "@/src/lib/matching/candidates";
 import type { MatchGroup } from "@/src/lib/matching/open-payments";
 import type { BankLineGroup } from "@/src/lib/matching/bank-lines";
-import type { TriageKind } from "@/src/lib/matching/triage";
+import type { FinalKind } from "@/src/lib/matching/validate";
 import { fingerprint } from "./fingerprint";
 
-export type TriagedGroup = (MatchGroup | BankLineGroup) & { kind: TriageKind };
+/** Een groep na triage, conflicten en de Claude-stap. Zonder decidedBy/llmCallId: "code", geen call. */
+export type TriagedGroup = (MatchGroup | BankLineGroup) & {
+  kind: FinalKind;
+  decidedBy?: "code" | "claude";
+  llmCallId?: number | null;
+};
 
 export type SaveResult = {
-  proposals: number; // kind = proposal
+  proposals: number; // kind = proposal (code of via Claude)
+  viaClaude: number; // waarvan via Claude
   doubts: number;    // kind = doubt
+  rejected: number;  // kind = rejected (door Claude afgewezen twijfel)
   created: number;   // nieuw in deze run (eerder nooit gezien)
   resolved: number;  // niet meer gevonden en alles verwerkt in Adsolut
   stale: number;     // niet meer gevonden, maar niet (volledig) verwerkt
@@ -83,6 +90,8 @@ export async function saveProposals(
           lastSeenAt: now,
           lastRunId: runId,
           resolvedAt: null,
+          decidedBy: g.decidedBy ?? "code",
+          llmCallId: g.llmCallId ?? null,
         })
         .onConflictDoUpdate({
           target: proposals.fingerprint,
@@ -96,6 +105,8 @@ export async function saveProposals(
             lastSeenAt: now,
             lastRunId: runId,
             resolvedAt: null, // opnieuw gevonden = (weer) open
+            decidedBy: g.decidedBy ?? "code",
+            llmCallId: g.llmCallId ?? null,
           },
         })
         .returning({ id: proposals.id });
@@ -136,7 +147,9 @@ export async function saveProposals(
 
     return {
       proposals: groups.filter((g) => g.kind === "proposal").length,
+      viaClaude: groups.filter((g) => g.kind === "proposal" && g.decidedBy === "claude").length,
       doubts: groups.filter((g) => g.kind === "doubt").length,
+      rejected: groups.filter((g) => g.kind === "rejected").length,
       created: rows.filter((r) => !knownSet.has(r.fingerprint)).length,
       resolved: resolved.length,
       stale,

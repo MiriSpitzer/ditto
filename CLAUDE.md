@@ -115,10 +115,40 @@ Historiek: 12–18 maanden is genoeg voor matching (exacte termijn instelbaar). 
 1. **candidates** (code): per betaling de mogelijke facturen: bedrag, datumvenster, partij.
 2. **score** (code): punten voor exact bedrag, `ogm`-match, factuurnummer in de mededeling, naamovereenkomst (genormaliseerd).
 3. **triage** (code): score ≥ `highThreshold` → meteen voorstel; score < `lowThreshold` → weg; daartussen → Claude. Beide drempels in `settings`, per dossier instelbaar.
-4. **resolve** (Claude): krijgt één betaling + 2–5 kandidaten en kiest `candidateId | null` met `confidence` en `reason`. Claude zoekt nooit zelf en rekent niet.
-5. **validate** (code): Claude's keuze moet een bestaande kandidaat zijn en het bedrag moet binnen de drempel liggen; anders "onzeker". Antwoord valideren met zod.
+4. **resolve** (Claude): krijgt per twijfelgeval een anker (banklijn, betaling of factuur) + 1–5 kandidaten (labels A–E; A = de twijfelgroep, de rest zijn groepen uit eender welke regel die er een post mee delen) en kiest `choice` (label of `null`) met `confidence` en `reason`. Claude zoekt nooit zelf en rekent niet: verschillen, dagen en feiten berekent de code.
+5. **validate** (code, `matching/validate.ts`): bij `high` moet de keuze een bestaande kandidaat zijn, het verschil binnen `maxDifferenceCents` liggen (of een deelbetaling met bewijs zijn), en mag ze niet botsen met een voorstel van de code of met een andere keuze van Claude (dan blijven beide twijfel). Anders blijft het twijfel. Het antwoord wordt ook met zod gecontroleerd.
 
-Claude-calls: per dossier batchen, antwoorden cachen op een hash van de input (dezelfde twijfelgevallen komen elke nacht terug), elke call loggen in `llmCalls`. Naar Claude gaan alleen omschrijvingen, bedragen, datums, kandidaatnamen en interne ID's. Geen IBAN, adres of btw-nummer; bij natuurlijke personen zoveel mogelijk enkel ID's.
+**Uitkomst per twijfelgeval (beslist 1 dec 2026):**
+- `high` + geslaagde controle → voorstel "via Claude" (`decidedBy = "claude"`); andere twijfel die een post deelt, valt weg.
+- kandidaat met `medium`/`low` → blijft twijfel, met `llmCallId`. Het dashboard toont Claude's suggestie en reden; de boekhouder bevestigt met ✓/✗. Of `medium` automatisch een voorstel mag worden, beslist de feedback later (harde regel 12). Meting dossier 1: geen enkele nagaanbare `medium`/`low`-keuze was fout, maar de steekproef is klein.
+- geen kandidaat (`null`) → `kind = "rejected"`: bewaard, niet op het dashboard.
+- mislukt of overgeslagen → blijft twijfel zonder `llmCallId`; een volgende run probeert opnieuw.
+
+Claude-calls: één voor één, om beurten per dossier; antwoorden cachen op een hash van prompt, model en input (dezelfde twijfelgevallen komen elke nacht terug), elke call loggen in `llmCalls`. Naar Claude gaan alleen omschrijvingen, bedragen, datums, kandidaatnamen en interne ID's. Geen IBAN, adres of btw-nummer; bij natuurlijke personen zoveel mogelijk enkel ID's.
+
+### Claude-stap: kosten en beschikbaarheid (beslist 30 nov 2026)
+
+Calculare mag niet onverwacht moeten bijbetalen, en Ditto mag niet vastlopen als de API niet beschikbaar is.
+
+**Account en betaling (bij Calculare in te stellen):**
+- Het API-gebruik loopt via een **Console-organisatie** (platform.claude.com) **op naam van Calculare**, niet op naam van de ontwikkelaar (hun klantdata, hun tegoed, hun afspraken met Anthropic). De ontwikkelaar is lid met een beperkte rol (bv. Developer).
+- Het Team-plan dekt de API niet, maar bevat een **maandelijks API-tegoed** ($20 per Standard-seat, $100 per Premium-seat, samen max. $500/maand, vervalt maandelijks). De eigenaar van het Team-plan koppelt het in claude.ai (Organization settings → Billing → API credits → Link organization) aan de Console-organisatie.
+- **Geen gekochte tegoeden en geen auto-reload** (zeker in het begin): dan is het maandelijkse tegoed een harde grens. Is het op, dan stoppen de API-calls tot volgende maand; er wordt nooit iets op het Team-plan aangerekend.
+- Een **aparte workspace "Ditto"** met een eigen API-key en een eigen **bestedingslimiet** (bv. $50/maand), zodat Ditto en ander API-gebruik elkaars tegoed niet opgebruiken.
+
+**In de code:**
+1. **De Claude-stap houdt de run nooit tegen.** Is het tegoed op of een limiet bereikt (400 "You have reached your specified API usage limits", 429 met `enforced_spend_limit_reached`, of een andere fout die op het tegoed wijst), dan stopt Ditto voor die nacht met Claude-calls (niet elk geval opnieuw proberen). Twijfelgevallen blijven twijfel, alle voorstellen van de code worden gewoon opgeslagen, en `runs.report` meldt "Claude niet beschikbaar". De volgende run probeert het opnieuw.
+2. **Budget per run in dollar** (`CLAUDE_MAX_USD_PER_RUN` in `.env.local`, standaard 5): na elke call wordt de geschatte kost opgeteld; is de grens bereikt, dan stopt Claude voor die nacht. Gevallen gaan om beurten per dossier en binnen een dossier in vaste volgorde, zodat een laag budget niet telkens door de eerste dossiers opgebruikt wordt. De eerste run over alle dossiers wordt zo over enkele nachten gespreid; wachtende gevallen blijven twijfel tot ze aan de beurt zijn. Wat uit de cache komt, telt niet mee. Het bedrag wordt na de testrun samen met Calculare gekozen, op basis van hun maandelijkse tegoed.
+3. **Verbruik meten:** tokens (input, output, cache) en de geschatte kost per call in `llmCalls`, en het totaal per run in `runs.report`.
+
+**Beslist (30 nov 2026):**
+- Model: **Claude Opus 5.5** (`claude-opus-5-5`), via `@anthropic-ai/sdk`. Eerst meten tegen de referentie; een goedkoper model pas als het even goed scoort.
+- **Gewone calls**, niet de Batch API (synchroon, en de server-side fallback bij weigeringen werkt daar niet).
+- Claude **mag een twijfel tot voorstel maken**, enkel bij `confidence = "high"` en een geslaagde validatie in code; zo'n voorstel is gemarkeerd als "via Claude".
+- **Één call per twijfelgeval**, om beurten per dossier verwerkt: goedkoper dankzij de cache per geval, en een vergissing raakt maar één geval. Gemeten (run 29–30, dossiers 1 en 4): ±$0,016 en ±4 s per geval.
+- **Velden naar Claude:** de partijnaam enkel bij regels 2/3 (bij regel 1 zijn alle kandidaten van dezelfde partij); IBAN's, rekeningnummers en e-mailadressen worden uit omschrijvingen gefilterd. Dit kost geen voorstellen: wat bepaalt hoeveel Claude kan vinden, is welke gevallen het te zien krijgt (enkel de twijfelgevallen van de code).
+
+**Mogelijk later experiment:** Claude ook onverklaarde betalingen tonen met de open facturen van die partij (zoals de referentie in de desktop-app), met controle in code. Gaat in tegen "Claude zoekt nooit zelf"; pas na meting van de gewone Claude-stap, en enkel als het tegen de referentie meer terechte voorstellen oplevert.
 
 ### De drie regels
 
@@ -175,16 +205,20 @@ src/
     adsolut/                      API-client, OAuth, zod-schema's, paginering
     sync/                         één bestand per entiteit + syncAll()
     matching/                     pure functies + unit tests, geen netwerk
-      candidates.ts               gedeelde kandidaatselectie + scoring
-      open-payments.ts            regel 1
+      candidates.ts               gedeelde kandidaatselectie, referenties, naamherkenning + scoring
+      open-payments.ts            regel 1 (incl. deelbetalingen met bewijs)
+      bank-lines.ts               gedeelde logica regels 2 en 3 (banklijn ↔ factuur)
       payment-in-costs.ts         regel 2
       suspense-account.ts         regel 3
       triage.ts                   hoog / twijfel / laag
-      validate.ts                 Claude-antwoord controleren
+      conflicts.ts                conflicten tussen regels (één post, één voorstel)
+      format.ts                   bedragen en datums voor instructies
+      doubt-cases.ts              twijfelgevallen met kandidaten A–E voor Claude
+      validate.ts                 Claude-antwoord controleren en toepassen
     llm/
-      client.ts                   Messages API-wrapper + logging naar llmCalls
-      resolve-match.ts            prompt, JSON-schema, batching
-      cache.ts                    hash van input → eerder antwoord
+      client.ts                   calls naar Opus 5.5, foutherkenning, budget per run, om beurten per dossier
+      resolve-match.ts            prompt, input per geval (gefilterd), schema van het antwoord
+      cache.ts                    hash van input → eerder antwoord; log van elke call in llmCalls
     settings/                     matching-instellingen per dossier (default-rij + eigen rij)
     proposals/                    inputs voor de matching, fingerprint, opslaan, impliciete feedback (outcomes)
     links/                        tokens maken, hashen, valideren, intrekken
@@ -199,16 +233,16 @@ docs/                             opdracht, API-notities, beslissingen
 ```
 
 **Tabellen (grote lijnen):**
-- Gesynct (read-model): `dossiers`, `journals`, `ledgers`, `parties` (klanten + leveranciers), `bookingLines` (alleen financiële dagboeken), `openItems`
+- Gesynct (read-model): `dossiers`, `journals`, `ledgers`, `parties` (klanten + leveranciers), `bookingTransactions` + `bookingLines` (alleen financiële dagboeken, 12 maanden; lijnen worden bij elke wijziging vervangen en herkend aan `lineKey`, een sleutel op inhoud), `openItems`
 - Sync-status: `syncState` (per dossier en entiteit de `ModifiedSince`-cursor; `null` = volledig ophalen). Open posten zijn een volledige snapshot per run: wat niet meer terugkomt krijgt `closedAt`.
-- Eigen: `responsibles` (naam, e-mail = de configuratie van toegelaten adressen) + `dossiers.responsibleId` (nullable, één verantwoordelijke per dossier, de sync raakt het niet aan), `settings` (drempels per dossier, met default), `proposals` (voorstellen van de laatste run, op `fingerprint`), `proposalFeedback`, `proposalOutcomes`, `accessLinks` (hash van token, verantwoordelijke, geldig tot, ingetrokken), `linkAccessLog`, `llmCalls` (log + cache), `runs` (log van elke run + lock; verzonden mails worden niet gelogd)
+- Eigen: `responsibles` (naam, e-mail = de configuratie van toegelaten adressen) + `dossiers.responsibleId` (nullable, één verantwoordelijke per dossier, de sync raakt het niet aan), `settings` (drempels per dossier, met default), `proposals` (voorstellen van de laatste run, op `fingerprint`; `kind` = proposal / doubt / rejected, `decidedBy` = code / claude, `llmCallId`) + `proposalItems` (per voorstel de open posten, of een banklijn via `bookingLineKey`), `proposalFeedback`, `proposalOutcomes`, `accessLinks` (hash van token, verantwoordelijke, geldig tot, ingetrokken), `linkAccessLog`, `llmCalls` (log + cache), `runs` (log van elke run + lock; verzonden mails worden niet gelogd)
 
 ## Volgorde van bouwen
 
 1. Sync van `opentransactions` + `parties` + `dossiers` (klaar)
 2. Regel 1 (eerst zonder Claude) + `scripts/nightly.ts` + `proposals` met fingerprint (klaar)
-3. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (zonder Claude)
-4. Claude-stap (`llm/`, validatie) op de twijfelgevallen van alle drie de regels, in één batch per dossier (zoals het straks draait: eerst code, dan AI)
+3. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (zonder Claude) + conflicten tussen regels (klaar)
+4. Claude-stap (`llm/`, validatie) op de twijfelgevallen van alle drie de regels (klaar)
 5. Impliciete feedback (outcomes) in de sync
 6. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` → **eerste link manueel naar het kantoor (pilot)**
 7. Mail + route + scheduler; detectie van nieuwe dossiers + toewijsmail naar de beheerder
@@ -263,6 +297,8 @@ Niet op gokken; vraag het na of markeer met `TODO(open vraag)`.
 - Startwaarden voor `highThreshold` en `lowThreshold` in de triage: bepalen tijdens de pilot.
 - Welke 1–2 **actieve** dossiers voor de pilot? Enkel daarmee ziet Calculare de tijdwinst en werkt (impliciete) feedback; de testdossiers zijn ex-klanten.
 - Mag Calculare de data van ex-klanten gebruiken voor de ontwikkeling van Ditto (GDPR: ander doel dan waarvoor ze bewaard wordt)? Te beantwoorden door het kantoor.
+- Claude-stap, bij Calculare: hoeveel seats (Standard/Premium) heeft hun Team-plan (= maandelijks API-tegoed)? Wie is eigenaar en kan een Console-organisatie aanmaken en koppelen? Over hoeveel actieve dossiers gaat het (kostenraming eerste run)?
+- Mogen omschrijvingen met klantnamen van **actieve** dossiers naar de API van Anthropic (verwerkersovereenkomst, plaats van verwerking)? Te beslissen door het kantoor, vóór de pilot. Voor de testdossiers 1 en 4 is dat beslist (30 nov 2026): hun data mag naar de API om de Claude-stap te testen en te meten.
 
 ## Persoonlijke voorkeuren
 - Schrijf geen code in bestanden voordat je me daar geen expliciete toestemming voor vraagt. Ik wil alle code die je schrijft nakijken. Je mag het in het bestand zetten maar ik moet bevestigen met een klik.

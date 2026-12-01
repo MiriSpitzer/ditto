@@ -48,7 +48,8 @@ async function main(): Promise<number> {
     const s3 = r.stats.suspenseAccount;
     console.log(
       `✔ matching dossier ${m.dossierId}: ${r.openItems} open posten (EUR) → ` +
-      `voorstellen ${r.proposals}, twijfel ${r.doubts} (nieuw ${r.created}), ` +
+      `voorstellen ${r.proposals} (via Claude ${r.viaClaude}), twijfel ${r.doubts}, afgewezen door Claude ${r.rejected} ` +
+      `(nieuw ${r.created}), ` +
       `opgelost ${r.resolved}, niet meer actueel ${r.stale}`,
     );
     console.log(
@@ -57,7 +58,26 @@ async function main(): Promise<number> {
       `regel 3: ${r.perRule.suspenseAccount} groepen [${s3.lines} lijnen op 499, ${s3.withCandidates} met kandidaat]; ` +
       `conflicten tussen regels: ${r.stats.conflicts.conflicts} (weggevallen ${r.stats.conflicts.dropped}, betwist ${r.stats.conflicts.contested})`,
     );
+    const dist = Object.entries(r.doubtCases.byCandidateCount).map(([n, c]) => `${c}× ${n}`).join(", ");
+    const c = r.doubtCases.claude;
+    console.log(
+      `  twijfelgevallen voor Claude: ${r.doubtCases.cases}${dist ? ` (kandidaten per geval: ${dist})` : ""}; ` +
+      `beantwoord ${c.answered} (uit cache ${c.fromCache}), kandidaat gekozen ${c.chosen} (waarvan high ${c.high}), ` +
+      `mislukt ${c.failed}, overgeslagen ${c.skipped}`,
+    );
+    const v = r.doubtCases.validation;
+    const inv = Object.entries(v.invalid).map(([k, n]) => `${n}× ${k}`).join(", ");
+    console.log(
+      `  controle: via Claude ${v.promoted}, afgewezen ${v.rejected}, weggevallen ${v.dropped}` +
+      `${inv ? `, high-keuze niet aanvaard: ${inv}` : ""}`,
+    );
   }
+  const cl = report.claude;
+  console.log(
+    `Claude: ${cl.calls} calls, ${cl.cacheHits} uit cache, ${cl.skipped} overgeslagen; ` +
+    `tokens in ${cl.inputTokens}, uit ${cl.outputTokens}, cache ${cl.cacheReadTokens}/${cl.cacheWriteTokens}; ` +
+    `kost ± $${(cl.costMicroUsd / 1_000_000).toFixed(2)}${cl.message ? ` — ${cl.message}` : ""}`,
+  );
   console.log(`Run ${report.runId}: ${report.status}, klaar in ${seconds}s.`);
 
   return report.status === "succeeded" ? 0 : 1;

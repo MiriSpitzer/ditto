@@ -19,7 +19,7 @@ export function matchSuspenseAccount(
   items: MatchItem[],
   partyNames: { customer: Map<string, string>; supplier: Map<string, string> },
   settings: MatchSettings,
-): { groups: BankLineGroup[]; stats: SuspenseAccountStats } {
+): { groups: BankLineGroup[]; candidates: BankLineGroup[]; stats: SuspenseAccountStats } {
   return matchBankLines(
     "suspenseAccount",
     lines.filter((l) => l.ledgerNumber.startsWith("499")),

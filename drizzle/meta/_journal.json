@@ -64,6 +64,20 @@
       "when": 1796043786194,
       "tag": "0008_silky_spectrum",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796076008301,
+      "tag": "0009_flimsy_night_nurse",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796127696512,
+      "tag": "0010_proposal_kind_rejected",
+      "breakpoints": true
     }
   ]
 }

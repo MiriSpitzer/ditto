@@ -1,13 +1,15 @@
 // src/lib/jobs/nightly.ts
 // De nachtelijke job: hier zit de echte logica. De route (api/jobs/nightly) en scripts/nightly.ts
 // zijn dunne wrappers rond runNightly().
-// Nu: sync → matching (regel 1) → voorstellen opslaan. Later: Claude-stap, regels 2 en 3, (periodiek) mail.
+// Nu: sync → matching (regels 1, 2, 3) per dossier → twijfelgevallen van alle dossiers om beurten aan
+// Claude → voorstellen opslaan per dossier. Later: (periodiek) mail.
 // Elke run krijgt een rij in `runs`; die rij is ook de lock (zie runs_one_running in db/schema.ts).
 
 import { and, eq, lt } from "drizzle-orm";
 import { db } from "@/db";
 import { runs } from "@/db/schema";
-import { matchAndSave, type MatchReport } from "@/src/lib/proposals";
+import { createClaudeResolver, resolveAll, type CaseOutcome, type ClaudeSummary } from "@/src/lib/llm/client";
+import { matchDossier, saveDossier, type DossierMatch, type MatchReport } from "@/src/lib/proposals";
 import { syncAll, type SyncReport } from "@/src/lib/sync";
 
 /** Een run die na zoveel tijd nog op `running` staat, is afgebroken (proces gecrasht, server herstart). */
@@ -26,6 +28,7 @@ export type NightlyReport = {
   finishedAt: Date;
   sync: SyncReport;
   matching: DossierMatchReport[];
+  claude: ClaudeSummary;
 };
 
 /** Er loopt al een run: de nieuwe start niet. */
@@ -41,13 +44,14 @@ export async function runNightly(trigger: RunTrigger): Promise<NightlyReport> {
 
   try {
     const sync = await syncAll();
-    const matching = await matchDossiers(sync, runId);
+    const { matching, claude } = await matchDossiers(sync, runId);
 
+    // Claude niet beschikbaar maakt de run niet "partial": de voorstellen van de code staan er.
     const ok = sync.results.every((r) => r.ok) && matching.every((m) => m.ok);
     const status = ok ? "succeeded" : "partial";
     const finishedAt = new Date();
-    await db.update(runs).set({ status, finishedAt, report: { sync, matching } }).where(eq(runs.id, runId));
-    return { runId, status, startedAt, finishedAt, sync, matching };
+    await db.update(runs).set({ status, finishedAt, report: { sync, matching, claude } }).where(eq(runs.id, runId));
+    return { runId, status, startedAt, finishedAt, sync, matching, claude };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     await db.update(runs).set({ status: "failed", finishedAt: new Date(), error }).where(eq(runs.id, runId));
@@ -58,21 +62,52 @@ export async function runNightly(trigger: RunTrigger): Promise<NightlyReport> {
 /**
  * Matching enkel voor dossiers waarvan de sync in deze run gelukt is: anders zou ze rekenen op
  * verouderde data. Hun voorstellen behouden dan hun vorige lastRunId en blijven zichtbaar.
- * Een fout in één dossier houdt de andere niet tegen.
+ * Een fout in één dossier houdt de andere niet tegen. De Claude-stap houdt de run nooit tegen:
+ * fouten en limieten worden in client.ts opgevangen en de gevallen blijven dan twijfel.
  */
-async function matchDossiers(sync: SyncReport, runId: number): Promise<DossierMatchReport[]> {
+async function matchDossiers(
+  sync: SyncReport,
+  runId: number,
+): Promise<{ matching: DossierMatchReport[]; claude: ClaudeSummary }> {
   const reports: DossierMatchReport[] = [];
+  const failed = (dossierId: number, e: unknown) => {
+    const error = e instanceof Error ? e.message : String(e);
+    console.error(`[matching] dossier ${dossierId} mislukt: ${error}`);
+    reports.push({ dossierId, ok: false, error });
+  };
+
+  const matched: DossierMatch[] = [];
   for (const r of sync.results) {
     if (!r.ok) continue;
     try {
-      reports.push({ dossierId: r.dossierId, ok: true, result: await matchAndSave(r.dossierId, runId) });
+      matched.push(await matchDossier(r.dossierId));
     } catch (e) {
-      const error = e instanceof Error ? e.message : String(e);
-      console.error(`[matching] dossier ${r.dossierId} mislukt: ${error}`);
-      reports.push({ dossierId: r.dossierId, ok: false, error });
+      failed(r.dossierId, e);
     }
   }
-  return reports;
+
+  const resolver = createClaudeResolver(runId);
+  let outcomes: CaseOutcome[][];
+  let claude: ClaudeSummary;
+  try {
+    outcomes = await resolveAll(resolver, matched.map((m) => m.requests));
+    claude = resolver.summary();
+  } catch (e) {
+    // Onverwachte fout (bv. loggen in de database): de voorstellen van de code toch opslaan.
+    const error = e instanceof Error ? e.message : String(e);
+    console.error(`[claude] Claude-stap mislukt: ${error}`);
+    outcomes = matched.map((m) => m.requests.map(() => ({ status: "skipped", reason: "unavailable" }) as const));
+    claude = { ...resolver.summary(), stopped: "unavailable", message: `Claude-stap mislukt: ${error}` };
+  }
+
+  for (const [i, m] of matched.entries()) {
+    try {
+      reports.push({ dossierId: m.dossierId, ok: true, result: await saveDossier(m, runId, outcomes[i]) });
+    } catch (e) {
+      failed(m.dossierId, e);
+    }
+  }
+  return { matching: reports, claude };
 }
 
 async function startRun(trigger: RunTrigger): Promise<{ runId: number; startedAt: Date }> {

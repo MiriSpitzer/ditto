@@ -1,5 +1,5 @@
 import {
-  pgTable, pgEnum, integer, bigint, text, boolean, timestamp, uuid, jsonb, primaryKey, unique, uniqueIndex, check,
+  pgTable, pgEnum, integer, bigint, text, boolean, timestamp, uuid, jsonb, primaryKey, unique, uniqueIndex, check, index,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -198,16 +198,56 @@ export const settings = pgTable("settings", {
     AND ${t.highThreshold} IS NOT NULL AND ${t.lowThreshold} IS NOT NULL)`),
 ]);
 
+// ---------- Claude-calls (log + cache) ----------
+
+export type MatchRule = "openPayments" | "paymentInCosts" | "suspenseAccount";
+
+export const llmCallStatus = pgEnum("llmCallStatus", [
+  "ok",      // geldig antwoord (Claude koos een kandidaat of null)
+  "invalid", // antwoord voldeed niet aan het schema of de validatie in code
+  "refusal", // Claude weigerde (ook na de fallback)
+  "error",   // API-fout (netwerk, 5xx, limiet of tegoed op)
+]);
+
+// Elke Claude-call (harde regel 7) en tegelijk de cache: vóór een call zoekt Ditto het laatste
+// "ok"-antwoord met dezelfde inputHash. Mislukte calls worden gelogd maar niet hergebruikt.
+export const llmCalls = pgTable("llmCalls", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  runId: integer().references(() => runs.id),     // null bij een testscript buiten de nachtelijke run
+  dossierId: dossierId(),
+  rule: text().$type<MatchRule>().notNull(),
+  caseKey: text().notNull(),       // het anker: sourceId van de betaling of "line:<lineKey>"
+  inputHash: text().notNull(),     // sha256(promptVersion + model + gefilterde input)
+  promptVersion: text().notNull(), // nieuwe prompt = nieuwe hash = oude antwoorden niet hergebruiken
+  model: text().notNull(),         // gevraagd model
+  servedModel: text(),             // model dat antwoordde (kan een fallback zijn)
+  input: jsonb().notNull(),        // wat naar Claude ging (al gefilterd: geen IBAN e.d.)
+  output: jsonb(),                 // { choice, confidence, reason } na schema-controle
+  status: llmCallStatus().notNull(),
+  error: text(),
+  inputTokens: integer(),
+  outputTokens: integer(),
+  cacheReadTokens: integer(),
+  cacheWriteTokens: integer(),
+  costMicroUsd: bigint({ mode: "number" }), // geschatte kost in miljoenste dollar (geen floats)
+  durationMs: integer(),
+  createdAt: timestamp(tz).defaultNow().notNull(),
+}, (t) => [
+  index("llmCalls_inputHash").on(t.inputHash),
+]);
+
 // ---------- Matchingvoorstellen ----------
 
-export const proposalKind = pgEnum("proposalKind", ["proposal", "doubt"]);
+// rejected = twijfel die Claude afwees (geen kandidaat): bewaard, niet op het dashboard.
+export const proposalKind = pgEnum("proposalKind", ["proposal", "doubt", "rejected"]);
+export const decidedBy = pgEnum("decidedBy", ["code", "claude"]);
 
 export const proposals = pgTable("proposals", {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   dossierId: dossierId(),
   fingerprint: text().notNull().unique(), // hash(regel + dossier + gesorteerde sourceId's)
-  rule: text().$type<"openPayments" | "paymentInCosts" | "suspenseAccount">().notNull(),
-  kind: proposalKind().notNull(),       // na triage: voorstel of twijfel
+  rule: text().$type<MatchRule>().notNull(),
+  kind: proposalKind().notNull(),       // na triage en Claude-stap: voorstel, twijfel of afgewezen
   partyKind: partyKind().notNull(),
   partySourceId: uuid().notNull(),
   differenceCents: bigint({ mode: "number" }).notNull(), // som met teken; 0 = sluit exact
@@ -219,6 +259,8 @@ export const proposals = pgTable("proposals", {
   lastSeenAt: timestamp(tz).notNull(),
   lastRunId: integer().notNull().references(() => runs.id),
   resolvedAt: timestamp(tz),            // alle posten afgepunt in Adsolut (closedAt)
+  decidedBy: decidedBy().default("code").notNull(), // "claude" = twijfel die Claude tot voorstel maakte
+  llmCallId: integer().references(() => llmCalls.id), // de call die over dit voorstel besliste (ook bij twijfel)
 });
 
 // Elke rij is ofwel een open post (regel 1, en de factuurkant van regels 2 en 3),

@@ -16,7 +16,7 @@ export function matchPaymentsInCosts(
   items: MatchItem[],
   supplierNames: Map<string, string>,
   settings: MatchSettings,
-): { groups: BankLineGroup[]; stats: PaymentInCostsStats } {
+): { groups: BankLineGroup[]; candidates: BankLineGroup[]; stats: PaymentInCostsStats } {
   return matchBankLines(
     "paymentInCosts",
     lines.filter((l) => l.ledgerNumber.startsWith("6")),

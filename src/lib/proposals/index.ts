@@ -1,9 +1,18 @@
 // src/lib/proposals/index.ts
-// Eén dossier: instellingen en data lezen → regels 1, 2 en 3 → triage → conflicten tussen regels
-// oplossen → opslaan (in één keer).
-// Wordt per dossier aangeroepen vanuit jobs/nightly.ts, na een geslaagde sync van dat dossier.
+// Per dossier in twee stappen, aangeroepen vanuit jobs/nightly.ts (na een geslaagde sync):
+//   1. matchDossier: instellingen en data lezen → regels 1, 2 en 3 → triage → conflicten tussen regels
+//      oplossen → twijfelgevallen en de vragen voor Claude opbouwen. Niets wordt opgeslagen.
+//   2. saveDossier: de antwoorden van Claude controleren en toepassen (matching/validate.ts), dan de
+//      voorstellen opslaan (in één keer).
+// Daartussen legt de job de twijfelgevallen van alle dossiers om beurten aan Claude voor (llm/client.ts).
 
+import type { CaseOutcome, CaseRequest } from "@/src/lib/llm/client";
+import { buildCaseInput } from "@/src/lib/llm/resolve-match";
+import type { MatchSettings } from "@/src/lib/matching/candidates";
 import { resolveAcrossRules, type ConflictStats } from "@/src/lib/matching/conflicts";
+import { buildDoubtCases, type AnyGroup } from "@/src/lib/matching/doubt-cases";
+import { applyClaudeAnswers, type ValidationStats } from "@/src/lib/matching/validate";
+import type { TriageKind } from "@/src/lib/matching/triage";
 import { matchOpenPayments, type OpenPaymentsStats } from "@/src/lib/matching/open-payments";
 import { matchPaymentsInCosts, type PaymentInCostsStats } from "@/src/lib/matching/payment-in-costs";
 import { matchSuspenseAccount, type SuspenseAccountStats } from "@/src/lib/matching/suspense-account";
@@ -12,19 +21,46 @@ import { loadMatchSettings } from "@/src/lib/settings";
 import { loadBankLines, loadOpenMatchItems, loadPartyNames } from "./inputs";
 import { saveProposals, type SaveResult } from "./save";
 
-export type MatchReport = SaveResult & {
-  openItems: number; // aantal open posten in euro dat de matching kreeg
-  stats: {
-    openPayments: OpenPaymentsStats;
-    paymentInCosts: PaymentInCostsStats;
-    suspenseAccount: SuspenseAccountStats;
-    conflicts: ConflictStats;
-  };
-  /** Aantal opgeslagen groepen (voorstel + twijfel) per regel, na het oplossen van conflicten. */
-  perRule: { openPayments: number; paymentInCosts: number; suspenseAccount: number };
+type MatchStats = {
+  openPayments: OpenPaymentsStats;
+  paymentInCosts: PaymentInCostsStats;
+  suspenseAccount: SuspenseAccountStats;
+  conflicts: ConflictStats;
 };
 
-export async function matchAndSave(dossierId: number, runId: number): Promise<MatchReport> {
+/** Resultaat van stap 1: nog niet opgeslagen. */
+export type DossierMatch = {
+  dossierId: number;
+  settings: MatchSettings;
+  openItems: number;
+  stats: MatchStats;
+  groups: (AnyGroup & { kind: TriageKind })[]; // na triage en conflicten
+  requests: CaseRequest[];     // twijfelgevallen met de vraag voor Claude
+};
+
+export type MatchReport = SaveResult & {
+  openItems: number; // aantal open posten in euro dat de matching kreeg
+  stats: MatchStats;
+  /** Aantal opgeslagen groepen (voorstel + twijfel) per regel, na het oplossen van conflicten. */
+  perRule: { openPayments: number; paymentInCosts: number; suspenseAccount: number };
+  /** Twijfelgevallen: aantal, kandidaten per geval, en wat de Claude-stap ermee deed. */
+  doubtCases: {
+    cases: number;
+    byCandidateCount: Record<string, number>;
+    claude: {
+      answered: number;  // waarvan fromCache uit de cache
+      fromCache: number;
+      chosen: number;    // Claude koos een kandidaat (choice ≠ null)
+      high: number;      // waarvan met confidence "high"
+      failed: number;
+      skipped: number;
+    };
+    /** Controle en toepassing van de antwoorden (validate.ts). */
+    validation: ValidationStats;
+  };
+};
+
+export async function matchDossier(dossierId: number): Promise<DossierMatch> {
   const settings = await loadMatchSettings(dossierId);
   const items = await loadOpenMatchItems(dossierId);
   const names = {
@@ -42,11 +78,12 @@ export async function matchAndSave(dossierId: number, runId: number): Promise<Ma
     ...triageAll(rule3.groups, settings),
   ];
   const resolved = resolveAcrossRules(triaged);
-  const saved = await saveProposals(dossierId, runId, resolved.groups);
+  const cases = buildDoubtCases(resolved.groups, [...rule1.candidates, ...rule2.candidates, ...rule3.candidates]);
+  const partyName = (kind: "customer" | "supplier", sourceId: string) => names[kind].get(sourceId) ?? null;
 
-  const count = (rule: string) => resolved.groups.filter((g) => g.rule === rule).length;
   return {
-    ...saved,
+    dossierId,
+    settings,
     openItems: items.length,
     stats: {
       openPayments: rule1.stats,
@@ -54,10 +91,48 @@ export async function matchAndSave(dossierId: number, runId: number): Promise<Ma
       suspenseAccount: rule3.stats,
       conflicts: resolved.stats,
     },
+    groups: resolved.groups,
+    requests: cases.map((c) => ({ dossierId, case: c, input: buildCaseInput(c, partyName) })),
+  };
+}
+
+/** `outcomes`: per twijfelgeval (zelfde volgorde als m.requests) wat de Claude-stap opleverde. */
+export async function saveDossier(m: DossierMatch, runId: number, outcomes: CaseOutcome[]): Promise<MatchReport> {
+  const decisions = outcomes.map((o) =>
+    o.status === "answered" ? { choice: o.answer.choice, confidence: o.answer.confidence, llmCallId: o.llmCallId } : null,
+  );
+  const applied = applyClaudeAnswers(m.groups, m.requests.map((r) => r.case), decisions, m.settings);
+  const saved = await saveProposals(m.dossierId, runId, applied.groups);
+
+  const byCandidateCount: Record<string, number> = {};
+  for (const r of m.requests) {
+    const n = r.case.candidates.length;
+    byCandidateCount[n] = (byCandidateCount[n] ?? 0) + 1;
+  }
+  const answers = outcomes.flatMap((o) => (o.status === "answered" ? [o] : []));
+
+  const count = (rule: string) => applied.groups.filter((g) => g.rule === rule).length;
+  return {
+    ...saved,
+    openItems: m.openItems,
+    stats: m.stats,
     perRule: {
       openPayments: count("openPayments"),
       paymentInCosts: count("paymentInCosts"),
       suspenseAccount: count("suspenseAccount"),
+    },
+    doubtCases: {
+      cases: m.requests.length,
+      byCandidateCount,
+      claude: {
+        answered: answers.length,
+        fromCache: answers.filter((a) => a.cached).length,
+        chosen: answers.filter((a) => a.answer.choice !== null).length,
+        high: answers.filter((a) => a.answer.choice !== null && a.answer.confidence === "high").length,
+        failed: outcomes.filter((o) => o.status === "failed").length,
+        skipped: outcomes.filter((o) => o.status === "skipped").length,
+      },
+      validation: applied.stats,
     },
   };
 }
