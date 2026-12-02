@@ -15,7 +15,7 @@ import { syncAll, type SyncReport } from "@/src/lib/sync";
 /** Een run die na zoveel tijd nog op `running` staat, is afgebroken (proces gecrasht, server herstart). */
 const STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
-export type RunTrigger = "cron" | "script";
+export type RunTrigger = "cron" | "script" | "dashboard"; // dashboard: TIJDELIJKE sync-knop (pilot)
 
 export type DossierMatchReport =
   | { dossierId: number; ok: true; result: MatchReport }

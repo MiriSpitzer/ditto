@@ -122,6 +122,14 @@ describe("createResolver", () => {
     expect(calls()).toBe(6);
   });
 
+  it("reden met labels of interne termen: ongeldig, gelogd met het antwoord, Claude stopt niet", async () => {
+    const badReason: ApiResult = { ...ok, answer: { choice: "A", confidence: "high", reason: "Kandidaat B is identiek aan A." } } as ApiResult;
+    const { resolver, logged } = setup({ api: async (n) => (n === 1 ? badReason : ok) });
+    expect(await resolver.resolve(req(1, "a"))).toMatchObject({ status: "failed", error: "reden niet bruikbaar: kandidaat" });
+    expect(logged[0]).toMatchObject({ status: "invalid", output: { choice: "A" } });
+    expect((await resolver.resolve(req(1, "b"))).status).toBe("answered");
+  });
+
   it("weigering: mislukt voor dat geval, maar Claude stopt niet", async () => {
     const refusal: ApiResult = { kind: "refusal", error: "geweigerd", servedModel: MODEL, usage };
     const { resolver, logged } = setup({ api: async (n) => (n === 1 ? refusal : ok) });

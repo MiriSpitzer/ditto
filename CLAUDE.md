@@ -53,12 +53,12 @@ Sync ─► impliciete feedback: is het voorstel intussen in Adsolut afgepunt?
 2. **Drempels zijn per dossier instelbaar** (bv. datumvenster, maximaal verschil). Nooit hardcoden; ze komen uit de database met een default.
 3. **Geen schrijfacties naar Adsolut.** Ditto is read-only. Elk voorstel bevat een concrete instructie die de inputter zelf in Adsolut uitvoert.
 4. **Geld als integer in eurocent**, nooit als float. Datums als `Date` in UTC.
-5. **Afscherming in code:** een link toont alleen de dossiers die aan die verantwoordelijke zijn toegewezen. Elke query op dossierdata filtert op de dossiers van de token. Nooit een mail naar een adres dat niet in de configuratie staat.
+5. **Afscherming in code:** een link toont alleen de dossiers die aan die verantwoordelijke zijn toegewezen. Elke query op dossierdata filtert op de dossiers van de token. Nooit een mail naar een adres dat niet in de configuratie staat. *Geldt vanaf stap 7 (links per verantwoordelijke).* Tijdens de pilot (stap 5) toont `/dashboard` alle dossiers zonder token; het draait dan enkel lokaal of achter basic auth, nooit open op het internet. Alle dossierqueries lopen nu al via `getVisibleDossiers()`, zodat het filter er later in één plaats bij komt.
 6. **Elk voorstel toont zijn bron:** boekingsnummers, bedragen, datums en welke regel(s) matchten. Bij twijfel "onzeker", nooit verzonnen data.
 7. **Logging:** elke run (wat gesynct, hoeveel voorstellen), elk gebruik van een link (wanneer, user agent), elke feedback en elke Claude-call (input-referenties, output, model) worden opgeslagen.
 8. **GDPR:** stuur zo weinig mogelijk persoonsgegevens naar Claude. Pseudonimiseer waar het kan (interne ID's in plaats van namen). Het dashboard toont klantdata, dus mails alleen naar interne adressen van het kantoor en hosting in de EU.
 9. **Geen secrets en geen echte klantdata in de repo.** Keys in `.env.local` (staat in `.gitignore`), testdata is verzonnen of geanonimiseerd.
-10. **De link is een sleutel.** Wie de link heeft, ziet de dossiers (ook na doorsturen, en dat is gewenst). Daarom:
+10. **De link is een sleutel** *(geldt vanaf stap 7; tijdens de pilot zie regel 5)*. Wie de link heeft, ziet de dossiers (ook na doorsturen, en dat is gewenst). Daarom:
     - token: minstens 32 bytes cryptografisch willekeurig (`crypto.randomBytes`), base64url. Nooit een id, naam of iets raadbaars. In de database alleen een **hash** van de token bewaren.
     - geldig tot de volgende mail (plus een korte overlap), niet korter: een doorgestuurde oude mail moet nog even werken.
     - intrekbaar per link vanuit `/admin`.
@@ -160,7 +160,7 @@ Belangrijk: bankboekingen hebben **geen IBAN van de tegenpartij en geen gestruct
 
 Elk voorstel op het dashboard: dossier, partij, bedrag, betrokken boekingen/posten, score, reden en een exacte boekingsinstructie voor de inputter. Verschillen onder de drempel (default €1) worden verborgen.
 
-**Deelbetalingen (regel 1, beslist 30 nov 2026):** een betaling die elke betrokken factuur vermeldt (factuurnummer of `ogm` in de omschrijving) maar waarvan het bedrag niet sluit, wordt een voorstel met de instructie "er blijft € … open" of "er is € … te veel betaald". Zonder vermelding geen voorstel (dan is het raden). Op het dashboard worden deelbetalingen **duidelijk anders getoond** (bv. andere kleur): herkenbaar aan het criterium `partialPayment` in `proposals.scoreDetails`. De boekhouder beslist zelf wat er met het verschil gebeurt; Ditto verzint geen reden.
+**Deelbetalingen (regel 1, beslist 30 nov 2026):** een betaling die elke betrokken factuur vermeldt (factuurnummer of `ogm` in de omschrijving) maar waarvan het bedrag niet sluit, wordt een voorstel met de instructie "er blijft € … open" of "er is € … te veel betaald". Zonder vermelding geen voorstel (dan is het raden). Op het dashboard krijgen deelbetalingen het label `Deelbetaling` in het oranje, zoals in het ontwerp (beslist 1 dec 2026), en het restbedrag in het oranje bij de factuur: herkenbaar aan het criterium `partialPayment` in `proposals.scoreDetails`. De boekhouder beslist zelf wat er met het verschil gebeurt; Ditto verzint geen reden.
 
 **Pilot:** 2 testdossiers, aangeleverd door Calculare. Meet het percentage terechte voorstellen: vóór de eerste aflevering tegen de referentiesets, daarna via de feedback van het kantoor. Dossiernamen en `admId`'s horen niet in de repo (zie harde regel 9).
 
@@ -243,11 +243,112 @@ docs/                             opdracht, API-notities, beslissingen
 2. Regel 1 (eerst zonder Claude) + `scripts/nightly.ts` + `proposals` met fingerprint (klaar)
 3. Sync van `journals`, `ledgers` en `bookingtransactions` (financiële dagboeken) → regels 2 en 3 (zonder Claude) + conflicten tussen regels (klaar)
 4. Claude-stap (`llm/`, validatie) op de twijfelgevallen van alle drie de regels (klaar)
-5. Impliciete feedback (outcomes) in de sync
-6. Minimaal dashboard `/r/[token]` + feedback + `accessLinks` → **eerste link manueel naar het kantoor (pilot)**
-7. Mail + route + scheduler; detectie van nieuwe dossiers + toewijsmail naar de beheerder
+5. Minimaal dashboard `/dashboard` + feedback + tijdelijke sync-knop → **demo/pilot bij het kantoor**
+6. Impliciete feedback (outcomes) in de sync (na het dashboard: in de testdossiers, ex-klanten, valt er weinig te meten; zinvol zodra er actieve dossiers zijn)
+7. Mail + route + scheduler; `accessLinks` en verdeling van dossiers per boekhouder; detectie van nieuwe dossiers + toewijsmail naar de beheerder
 8. Feedback benutten (voorbeelden in de prompt, drempels bijstellen)
 9. Beheerscherm (tot dan via `db:studio`)
+
+## Dashboard (stap 5) – minimale versie voor de pilot
+
+Doel: de boekhouder opent het dashboard, ziet per dossier de voorstellen en geeft feedback op de twijfelgevallen. Het dashboard leest uit de eigen database en schrijft niets naar Adsolut. Bij het laden van de pagina gebeuren geen Claude-oproepen: alles wat getoond wordt, staat al in `proposals`.
+
+### Toegang (pilot)
+- Route: `/dashboard`. Toont alle dossiers in de database, zonder token of login.
+- Tokens en `accessLinks` komen pas later, als de dossiers per boekhouder verdeeld worden. Bouw de query wel zo dat het filter op dossiers er later makkelijk bij kan (één functie `getVisibleDossiers()` die nu alles teruggeeft).
+- Omdat er geen afscherming is, draait het dashboard tijdens de pilot alleen lokaal of achter een eenvoudige basic auth (gebruikersnaam/wachtwoord uit `.env`). Het mag niet open op het internet staan.
+
+### Opbouw van de pagina
+
+**Bovenaan – tijdelijke sync-knop**
+- Knop **"Nu synchroniseren"** met daarnaast het tijdstip van de laatste sync (`Laatste sync: dd/mm/jjjj uu:mm`). Zie de sectie "Tijdelijke sync-knop" hieronder.
+
+**Niveau 1 – lijst van dossiers**
+- Eén inklapbaar vak (accordeon/dropdown) per dossier met minstens één open voorstel.
+- Dossiers zonder voorstellen worden niet getoond.
+- In het dichtgeklapte vak staan **alleen** de naam van het dossier en het aantal voorstellen, bv. `Bakkerij Peeters — 7 voorstellen`. Geen scores, bedragen of andere info.
+- Alle vakken staan standaard dicht.
+- Volgorde van de dossiers: alfabetisch op naam.
+
+**Niveau 2 – voorstellen binnen een dossier (na klikken)**
+- **Geen tabel, geen kolommen en geen lopende tekst** (beslist 1 dec 2026): elk voorstel is een eigen, compact vak. De boekhouder weet dat het om afpunten gaat; ze moet in één oogopslag zien **wat tegenover wat** staat, en daarna waarom. Geen instructiezinnen ("Punt af bij …").
+
+| Onderdeel van het vak | Inhoud |
+| --- | --- |
+| 1. Wat ↔ wat | Links de betaling(en) of de banklijn, rechts de factuur/facturen. Per post enkel: soort, referentie, datum, bedrag, bv. `Betaling FO001-65 164 · 13/07/2026 · € 1.000,00` ↔ `Factuur VF 20260275 · 31/05/2026 · € 1.291,14`. Banklijn: uittreksel (`BNK 12`) + huidige rekening (`rek. 604000`). Daarbij de naam van de relatie, en een korte noot bij een verschil (`Rest € 51,92 open`, `€ 12,00 te veel betaald`, `Verschil € 0,08`). |
+| 2. Reden | Losse labels per kenmerk, met ✓ bij wat overeenkomt, bv. `✓ Zelfde bedrag` `✓ Factuurnummer in omschrijving` `Factuur 10 dagen vóór betaling`. Bij twijfel ook wat ontbreekt (`geen factuurnummer in omschrijving`, `naam niet in omschrijving`). Bij `via Claude` en `suggestie Claude` de reden van Claude. |
+| Klein erbij | Het soort voorstel (label) en de aanduidingen (`twijfel`, `deelbetaling`, `via Claude`, `suggestie Claude`) |
+| Feedback | Alleen bij twijfelgevallen: ✓ (juist) en ✗ (fout), onderaan of rechts in het vak |
+
+- Referentie van een post: voorlopig (tot na de demo) `dagboek stuknummer`, bv. `FO001-65 164`, uit `identifier` (`jaar_dagboek_stuknr_volgnr`); het jaar staat al in de datum. Relatie: enkel de naam (geen nummer: niet gesynct).
+
+- Referenties tonen zoals de boekhouder ze in Adsolut ziet (dagboekcode + volgnummer, factuurnummer van de leverancier), **niet** onze interne id's of de GUID's van de API.
+- Bedragen in Belgisch formaat (`€ 1.234,56`), datums als `dd/mm/jjjj`.
+- Geen gegevens tonen die niet in de database staan. Ontbreekt een referentie, dan laat je ze weg en vul je niets aan.
+
+### Rangschikking binnen een dossier
+1. Eerst alle **zekere** voorstellen, gesorteerd van hoogste naar laagste score (bij gelijke score op datum, nieuwste eerst).
+2. Daarna alle **twijfelgevallen**, gesorteerd van hoogste naar laagste score.
+- Of een voorstel zeker of twijfel is, haal je uit het bestaande veld in `proposals` (resultaat van de regel + Claude-stap). Het dashboard berekent dat niet opnieuw.
+- Wat getoond wordt: `kind` = `proposal` of `doubt`, van de laatste run van dat dossier (`lastRunId`), zonder `resolvedAt`. Niet getoond: `kind = "rejected"` (door Claude afgewezen) en voorstellen die in de laatste run niet meer gevonden werden.
+- Het label `twijfel` is een klein, neutraal woordje (badge). Geen rood of waarschuwingsicoon.
+
+### Taal in de reden
+- Geen interne termen: niet "regel 1/2/3", geen namen van functies, tabellen, velden of scores als getal zonder uitleg. Ook geen id's uit de API.
+- Elk type voorstel krijgt een korte, herkenbare naam voor de boekhouder. Die naam staat op één plaats in de code (`src/lib/matching/labels.ts`, een mapping van `MatchRule` naar label) en wordt overal hergebruikt:
+
+| Intern | `MatchRule` | Label op het dashboard |
+| --- | --- | --- |
+| regel 1 | `openPayments` | Betaling ↔ openstaande factuur |
+| regel 2 | `paymentInCosts` | Betaling op kosten geboekt ↔ openstaande aankoopfactuur |
+| regel 3 | `suspenseAccount` | Betaling op wachtrekening ↔ openstaande factuur |
+
+- Bijkomende aanduidingen naast het label (kleine badges, zelfde neutrale stijl als `twijfel`):
+
+| Wanneer | Aanduiding |
+| --- | --- |
+| `scoreDetails` bevat `partialPayment` | `Deelbetaling` (oranje label, zoals in het ontwerp) |
+| `decidedBy = "claude"` | `via Claude` |
+| twijfel met `llmCallId` en een gekozen kandidaat | `suggestie Claude`, met Claude's reden als reden |
+
+- De reden is kort en opgebouwd uit de kenmerken die overeenkomen, bv.:
+  `Zelfde bedrag · factuurnummer in omschrijving · factuur 10 dagen vóór betaling`
+  `Zelfde bedrag · factuur 3 dagen vóór betaling · geen factuurnummer in omschrijving · naam niet in omschrijving` (twijfel)
+- De reden voor de zekere voorstellen wordt in code opgebouwd uit vaste kenmerken (`src/lib/dashboard/describe.ts`), niet door Claude.
+- Bij twijfelgevallen komt de uitleg uit de Claude-stap. Vermeld in de prompt van `llm/` uitdrukkelijk dat de uitleg geschreven is voor een boekhouder, in het Nederlands, zonder verwijzing naar regels, scores of interne namen. De validatie weigert uitleg die "regel" gevolgd door een cijfer bevat, of interne veldnamen.
+
+### Feedback (✓ / ✗)
+- Alleen bij twijfelgevallen. Zekere voorstellen krijgen in deze stap geen knoppen.
+- Een klik slaat de feedback op, gekoppeld aan de **fingerprint** van het voorstel (niet aan de id van de rij in de database), zodat de feedback blijft gelden als een sync het voorstel opnieuw aanmaakt. Ook opslaan: verdict (`correct` / `incorrect`) en tijdstip. Het veld voor wie de feedback gaf, blijft voorlopig leeg en wordt ingevuld zodra er tokens zijn.
+- Na de klik blijft het vak staan en toont het de gekozen knop als actief. Een tweede klik op dezelfde knop zet de feedback terug op leeg, een klik op de andere knop wijzigt ze. De laatste keuze telt.
+- **✗ = negeerlijst vanaf de volgende sync** (beslist 1 dec 2026): bij de klik zelf verandert er niets op het scherm. Bij de volgende run laat de matching dat voorstel weg (vóór de conflicten en de Claude-stap, zodat de posten vrij worden voor andere combinaties), en dat blijft zo bij elke latere run. Wordt de ✗ leeggemaakt, dan komt het voorstel bij de volgende sync terug. Code: `rejectedFingerprints()` in `lib/dashboard/feedback.ts`, toegepast in `lib/proposals/index.ts`.
+- Opslaan via een server action of API-route. De UI werkt meteen bij (optimistic update) en toont een foutmelding als het opslaan mislukt.
+- Deze feedback wordt in stap 5 alleen bewaard. Ze gebruiken (voorbeelden in de prompt, drempels bijstellen) gebeurt in stap 8.
+
+### Tijdelijke sync-knop (alleen voor de demo)
+- Een klik voert dezelfde pijplijn uit als `scripts/nightly.ts`: sync van Adsolut → regels → Claude-stap → `proposals` bijwerken. Haal de logica uit `nightly.ts` naar een gedeelde functie (bv. `runPipeline()`), zodat script en knop dezelfde code gebruiken.
+- Voorstellen waarvan de posten intussen in Adsolut afgepunt zijn, worden bij die run niet meer aangemaakt of als afgehandeld gemarkeerd. Ze verdwijnen dus van het dashboard. Dat is het doel van de demo: de boekhouder punt iets af in Adsolut, klikt op de knop en ziet het voorstel verdwijnen.
+- Voorstellen met een ongewijzigde fingerprint worden niet opnieuw naar Claude gestuurd. Hun bestaande uitkomst wordt hergebruikt (bespaart tijd en kosten tijdens de demo), en hun feedback blijft bewaard.
+- Tijdens de sync is de knop uitgeschakeld en toont ze "Bezig met synchroniseren…". Een tweede sync terwijl er al één loopt, wordt geweigerd (lock in de database of in het geheugen).
+- Na afloop herlaadt het dashboard de gegevens en toont kort het resultaat, bv. `Sync klaar: 3 voorstellen verdwenen, 1 nieuw`. Bij een fout toon je een duidelijke melding en blijven de oude gegevens staan.
+- De sync draait alleen voor de dossiers in de database (nu de twee testdossiers), niet voor alle dossiers in Adsolut.
+- Markeer de knop en de bijbehorende route in de code met `// TIJDELIJK: verwijderen na pilot (vervangen door scheduler, stap 7)`.
+
+### Bewust niet in deze stap
+- Geen tokens, geen `accessLinks` en geen afscherming per boekhouder.
+- Geen filters, zoekfunctie, paginering of grafieken.
+- Geen gezondheidsscore per dossier en geen kolommen voor verantwoordelijke of inputter.
+- Geen knoppen bij zekere voorstellen, geen "opgelost"-status.
+- Geen mail of scheduler (stap 7) en geen beheerscherm (stap 9).
+
+### Klaar wanneer
+- `/dashboard` toont beide testdossiers dichtgeklapt, met de juiste aantallen.
+- Openklappen toont eerst de zekere voorstellen en daarna de twijfelgevallen, elke groep op score gesorteerd.
+- Elk voorstel is in Adsolut terug te vinden op basis van de getoonde referenties alleen.
+- Nergens op het dashboard staat "regel 1/2/3" of een andere interne term.
+- ✓/✗ blijft bewaard na een herlaadbeurt. Na een nieuwe sync blijft ✓ staan (dezelfde fingerprint) en is een voorstel met ✗ verdwenen.
+- Een post afpunten in Adsolut en op "Nu synchroniseren" klikken laat het bijbehorende voorstel verdwijnen. Andere voorstellen en hun feedback blijven ongewijzigd.
+- Twee keer snel na elkaar klikken start maar één sync.
 
 **Eerste aflevering (beslist 26 nov 2026, volgorde bijgesteld 30 nov 2026):** Calculare krijgt pas een link als alle drie de regels werken. Ze hebben weinig tijd: de eerste aflevering moet meteen tonen dat Ditto veel tijd bespaart, en dat doet regel 1 alleen niet. Het dashboard wordt pas gebouwd als de drie regels en de Claude-stap klaar zijn. Gevolg: tot dan is er geen feedback van het kantoor en geen dashboard om voorstellen te bekijken. De kwaliteit meten we intussen tegen de referentiesets (`.api-samples/testsets/*-resultaat.md`, gitignored), en de Claude-stap start zonder few-shot voorbeelden uit feedback (harde regel 12b komt pas na de pilot).
 

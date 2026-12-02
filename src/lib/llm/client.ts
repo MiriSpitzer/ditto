@@ -21,6 +21,7 @@ import {
   SYSTEM_PROMPT,
   answerSchema,
   buildUserMessage,
+  reasonProblems,
   type Answer,
   type CaseInput,
 } from "./resolve-match";
@@ -83,7 +84,7 @@ export type CaseOutcome =
 /** Resultaat van de API: een antwoord, of een weigering of ongeldig antwoord (wel betaald). Fouten = throw. */
 export type ApiResult =
   | { kind: "ok"; answer: Answer; servedModel: string; usage: Usage }
-  | { kind: "refusal" | "invalid"; error: string; servedModel: string; usage: Usage };
+  | { kind: "refusal" | "invalid"; error: string; servedModel: string; usage: Usage; answer?: Answer };
 
 export type CallApi = (system: string, user: string, c: DoubtCase) => Promise<ApiResult>;
 
@@ -162,7 +163,13 @@ export function createResolver(deps: ResolverDeps): Resolver {
     s.calls++;
 
     try {
-      const r = await deps.callApi(SYSTEM_PROMPT, user, req.case);
+      let r = await deps.callApi(SYSTEM_PROMPT, user, req.case);
+      // De reden komt op het dashboard: geen labels, "kandidaat", regels of veldnamen. Anders ongeldig
+      // (niet gecachet: de volgende run vraagt opnieuw; tot dan blijft het twijfel).
+      if (r.kind === "ok") {
+        const problems = reasonProblems(r.answer.reason);
+        if (problems.length) r = { ...r, kind: "invalid", error: `reden niet bruikbaar: ${problems.join(", ")}` };
+      }
       const cost = costMicroUsd(r.servedModel, r.usage);
       s.inputTokens += r.usage.input;
       s.outputTokens += r.usage.output;
@@ -174,7 +181,7 @@ export function createResolver(deps: ResolverDeps): Resolver {
       const llmCallId = await deps.log({
         ...base,
         servedModel: r.servedModel,
-        output: r.kind === "ok" ? r.answer : null,
+        output: r.answer ?? null, // ook bij een ongeldige reden: om na te kijken
         status: r.kind,
         error: r.kind === "ok" ? null : r.error,
         inputTokens: r.usage.input,

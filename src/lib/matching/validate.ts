@@ -4,7 +4,10 @@
 // Per twijfelgeval (kandidaat A = de twijfelgroep):
 //   - geen antwoord (mislukt of overgeslagen)  → A blijft twijfel
 //   - geen kandidaat (choice null)              → A wordt "rejected": bewaard, niet getoond
-//   - kandidaat met medium/low                  → A blijft twijfel (met llmCallId: Claude's suggestie)
+//   - kandidaat A met medium/low                → A blijft twijfel (met llmCallId: Claude's suggestie)
+//   - kandidaat X ≠ A met medium/low            → X wordt de getoonde twijfel in plaats van A (posten en
+//     reden horen zo bij elkaar), tenzij X een post deelt met een andere groep die bewaard wordt: dan
+//     blijft A, zonder suggestie (llmCallId null)
 //   - kandidaat X met high + geslaagde controle → X wordt een voorstel "via Claude"
 // Controle bij high (harde regel: Claude rekent niet, de code controleert):
 //   1. het label bestaat in het geval
@@ -40,6 +43,8 @@ export type ValidationStats = {
   rejected: number;  // twijfel die Claude afwees
   invalid: Partial<Record<InvalidReason, number>>; // high-keuzes die de controle niet haalden
   dropped: number;   // twijfelgroepen die wegvielen door een voorstel via Claude
+  swapped: number;   // twijfel vervangen door het alternatief dat Claude (medium/low) koos
+  swapBlocked: number; // alternatief botste: A blijft, zonder suggestie
 };
 
 export function applyClaudeAnswers(
@@ -48,7 +53,7 @@ export function applyClaudeAnswers(
   decisions: ClaudeDecision[],
   settings: Pick<MatchSettings, "maxDifferenceCents">,
 ): { groups: FinalGroup[]; stats: ValidationStats } {
-  const stats: ValidationStats = { promoted: 0, rejected: 0, invalid: {}, dropped: 0 };
+  const stats: ValidationStats = { promoted: 0, rejected: 0, invalid: {}, dropped: 0, swapped: 0, swapBlocked: 0 };
   const invalid = (reason: InvalidReason) => (stats.invalid[reason] = (stats.invalid[reason] ?? 0) + 1);
 
   const taken = new Set(groups.filter((g) => g.kind === "proposal").flatMap(groupResources));
@@ -57,6 +62,8 @@ export function applyClaudeAnswers(
   const doubtOutcome = new Map<string, { kind: FinalKind; llmCallId: number | null }>();
   // Geldige high-keuzes, in de volgorde van de gevallen.
   const picks: { key: string; group: AnyGroup; llmCallId: number }[] = [];
+  // medium/low op een ander alternatief dan A: sleutel van A → gekozen alternatief.
+  const swaps = new Map<string, { group: AnyGroup; llmCallId: number }>();
 
   cases.forEach((c, i) => {
     const d = decisions[i];
@@ -67,9 +74,12 @@ export function applyClaudeAnswers(
       return;
     }
     doubtOutcome.set(aKey, { kind: "doubt", llmCallId: d.llmCallId });
-    if (d.confidence !== "high") return;
-
     const chosen = c.candidates.find((x) => x.label === d.choice);
+    if (d.confidence !== "high") {
+      if (chosen && groupKey(chosen.group) !== aKey) swaps.set(aKey, { group: chosen.group, llmCallId: d.llmCallId });
+      return;
+    }
+
     if (!chosen) return invalid("unknownLabel");
     const g = chosen.group;
     const partial = g.score.details.some((x) => x.criterion === "partialPayment");
@@ -122,6 +132,21 @@ export function applyClaudeAnswers(
   }
   // Keuzes die geen twijfelgroep waren (een alternatief B–E): achteraan, in de volgorde van de gevallen.
   for (const p of promoted) if (!emitted.has(p.key)) emitPromoted(p);
+
+  // Twijfel vervangen door Claude's alternatief (medium/low), in de volgorde van de gevallen. Enkel als
+  // het alternatief geen post deelt met een andere groep die bewaard wordt (ook niet met een eerdere wissel).
+  for (const [aKey, s] of swaps) {
+    const idx = out.findIndex((g) => g.kind === "doubt" && groupKey(g) === aKey);
+    if (idx < 0) continue; // A viel weg door een voorstel via Claude
+    const occupied = new Set(out.filter((_, i) => i !== idx).flatMap(groupResources));
+    if (groupResources(s.group).some((r) => occupied.has(r))) {
+      out[idx] = { ...out[idx], llmCallId: null };
+      stats.swapBlocked++;
+      continue;
+    }
+    out[idx] = { ...s.group, kind: "doubt", decidedBy: "code", llmCallId: s.llmCallId };
+    stats.swapped++;
+  }
 
   return { groups: out, stats };
 }

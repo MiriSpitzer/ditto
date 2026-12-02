@@ -7,6 +7,7 @@ import {
   buildCaseInput,
   buildUserMessage,
   filterDescription,
+  reasonProblems,
   validIban,
 } from "./resolve-match";
 
@@ -139,6 +140,21 @@ describe("buildCaseInput", () => {
     const a = bankGroup(march, ["exactAmount"]);
     const [c] = buildDoubtCases([doubt(a)], [a]);
     expect(buildUserMessage(buildCaseInput(c, names))).toBe(buildUserMessage(buildCaseInput(c, names)));
+  });
+});
+
+describe("reasonProblems", () => {
+  it("een reden voor de boekhouder is bruikbaar", () => {
+    expect(reasonProblems("De mededeling vermeldt factuur 26/0031; het bedrag van € 1.250,00 sluit exact.")).toEqual([]);
+    expect(reasonProblems("Betaling van Garage A en zonen, factuur 2026-045.")).toEqual([]); // losse letter A mag
+  });
+
+  it("verwijzingen naar de vraag of de code zijn niet bruikbaar", () => {
+    expect(reasonProblems("Kandidaat B is identiek aan A.")).toEqual(["kandidaat"]);
+    expect(reasonProblems("Zowel A als D sluiten, B of C ook.")).toEqual(["labels"]);
+    expect(reasonProblems("Het anker hoort bij regel 1.")).toEqual(["regel + cijfer", "anker"]);
+    expect(reasonProblems("bevatAnker is false")).toEqual(["veldnaam"]);
+    expect(reasonProblems("  ")).toEqual(["lege reden"]);
   });
 });
 

@@ -78,6 +78,13 @@
       "when": 1796127696512,
       "tag": "0010_proposal_kind_rejected",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796133495719,
+      "tag": "0011_proposal_feedback",
+      "breakpoints": true
     }
   ]
 }

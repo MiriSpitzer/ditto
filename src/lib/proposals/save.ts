@@ -36,8 +36,13 @@ export type SaveResult = {
 
 type ItemRow = Omit<typeof proposalItems.$inferInsert, "proposalId">;
 
+/** Fingerprint van een groep, zonder op te slaan (bv. om ✗-feedback toe te passen vóór de matching verder gaat). */
+export function groupFingerprint(dossierId: number, g: MatchGroup | BankLineGroup): string {
+  return fingerprint(g.rule, dossierId, contents(g).sourceIds);
+}
+
 /** Wat een groep bevat: rijen voor proposalItems en de bron-id's voor de fingerprint. */
-function contents(g: TriagedGroup): { items: ItemRow[]; sourceIds: string[] } {
+function contents(g: MatchGroup | BankLineGroup): { items: ItemRow[]; sourceIds: string[] } {
   const invoices: ItemRow[] = g.invoices.map((i) => ({ openItemId: i.id, role: "invoice" }));
   if ("bankLine" in g) {
     return {

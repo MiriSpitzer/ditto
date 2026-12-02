@@ -44,6 +44,25 @@ describe("applyClaudeAnswers", () => {
     expect(r.stats.promoted).toBe(0);
   });
 
+  it("medium op een alternatief: dat alternatief wordt de getoonde twijfel", () => {
+    const alt = rule1(55, [1], [11]);
+    const r = run([as(doubt, "doubt")], [doubt, alt], [answer("B", "medium", 7)]);
+    expect(summary(r.groups)).toEqual([`${groupKey(alt)}=doubt/code/7`]);
+    expect(r.stats.swapped).toBe(1);
+  });
+
+  it("alternatief deelt een post met een andere bewaarde groep: A blijft, zonder suggestie", () => {
+    const other = rule1(58, [2], [11]); // andere twijfel die factuur 11 gebruikt
+    const alt = rule1(55, [1], [11]);
+    const cases = [{ rule: "openPayments" as const, caseKey: "src-1", candidates: [
+      { label: "A" as const, group: doubt },
+      { label: "B" as const, group: alt },
+    ] }];
+    const r = applyClaudeAnswers([as(doubt, "doubt"), as(other, "doubt")], cases, [answer("B", "low", 7)], settings);
+    expect(summary(r.groups)).toEqual([`${groupKey(doubt)}=doubt/code/null`, `${groupKey(other)}=doubt/code/null`]);
+    expect(r.stats.swapBlocked).toBe(1);
+  });
+
   it("high op A: voorstel via Claude", () => {
     const r = run([as(doubt, "doubt")], [doubt], [answer("A", "high", 7)]);
     expect(summary(r.groups)).toEqual([`${groupKey(doubt)}=proposal/claude/7`]);

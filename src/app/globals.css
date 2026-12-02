@@ -8,6 +8,13 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  /* Kleuren van het logo van Ditto, plus twee lichte tinten ervan */
+  --color-ditto-navy: #0f172a;
+  --color-ditto-blue: #2b4eff;
+  --color-ditto-blue-dark: #1f3de0;
+  --color-ditto-blue-soft: #eef1ff;
+  --color-ditto-line: #e3e7f2;
+  --color-ditto-page: #f4f6fa; /* achtergrond van de pagina, rond de witte vakken */
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }

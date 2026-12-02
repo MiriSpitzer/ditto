@@ -39,7 +39,7 @@ export const runStatus = pgEnum("runStatus", ["running", "succeeded", "partial",
 export const runs = pgTable("runs", {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   status: runStatus().notNull(),
-  trigger: text().$type<"cron" | "script">().notNull(),
+  trigger: text().$type<"cron" | "script" | "dashboard">().notNull(),
   startedAt: timestamp(tz).defaultNow().notNull(),
   finishedAt: timestamp(tz),
   report: jsonb(), // enkel dossier-id's en aantallen, geen klantdata
@@ -276,4 +276,20 @@ export const proposalItems = pgTable("proposalItems", {
   unique("proposalItems_proposal_openItem").on(t.proposalId, t.openItemId),
   unique("proposalItems_proposal_bookingLine").on(t.proposalId, t.bookingLineKey),
   check("proposalItems_one_source", sql`(${t.openItemId} IS NULL) <> (${t.bookingLineKey} IS NULL)`),
+]);
+
+// ---------- Feedback ----------
+
+// Elke klik op ✓/✗ is een nieuwe rij; de laatste rij per fingerprint geldt. Er wordt nooit iets
+// overschreven, zodat de tabel meteen de log is (harde regel 7). "cleared" = tweede klik op dezelfde knop.
+export const feedbackVerdict = pgEnum("feedbackVerdict", ["correct", "incorrect", "cleared"]);
+
+export const proposalFeedback = pgTable("proposalFeedback", {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  fingerprint: text().notNull(),        // proposals.fingerprint: blijft gelden over runs heen
+  verdict: feedbackVerdict().notNull(),
+  accessLinkId: integer(),              // welke link (stap 7); leeg tijdens de pilot
+  createdAt: timestamp(tz).defaultNow().notNull(),
+}, (t) => [
+  index("proposalFeedback_fingerprint").on(t.fingerprint, t.createdAt),
 ]);

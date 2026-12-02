@@ -22,7 +22,9 @@ import {
 } from "@/src/lib/matching/doubt-cases";
 import { formatCents } from "@/src/lib/matching/format";
 
-export const PROMPT_VERSION = "resolve-v2"; // v2: reden altijd in het Nederlands
+// v2: reden altijd in het Nederlands. v3: reden voor de boekhouder, zonder labels of interne namen.
+// v4: korte reden (kenmerken gescheiden door " · "), in dezelfde stijl als de reden uit code.
+export const PROMPT_VERSION = "resolve-v4";
 
 export const SYSTEM_PROMPT = `Je helpt een Belgisch boekhoudkantoor met bankmatching. De code heeft een twijfelgeval gevonden:
 een anker (de post waarover de vraag gaat, meestal een betaling of banklijn) en 1 tot 5 kandidaten.
@@ -52,8 +54,13 @@ Zekerheid:
 - "low": nauwelijks bewijs.
 Kies null als geen kandidaat overtuigt of als meerdere even goed passen.
 
-Reden: één of twee zinnen, altijd in het Nederlands (ook als de omschrijving Frans of Engels is), met het
-bewijs dat je gebruikte.`;
+Reden: kort, voor de boekhouder, altijd in het Nederlands (ook als de omschrijving Frans of Engels is).
+Hoogstens ongeveer 12 woorden, geen volzinnen: de kenmerken gescheiden door " · ", bv.
+"Naam DISTRI GUERSANT in omschrijving · twee facturen samen op € 0,95 na · geen factuurnummers".
+Noem het bewijs met de gegevens zelf (factuurnummer, mededeling, naam, periode). De boekhouder ziet enkel
+het gekozen voorstel, niet de andere kandidaten en niet deze vraag: gebruik geen labels (A, B, …), niet de
+woorden "kandidaat" of "anker", en geen interne namen (regels, scores, veldnamen zoals bevatAnker of
+dagenVoorBetaling).`;
 
 // ---------- Input ----------
 
@@ -295,3 +302,20 @@ export function answerSchema(c: DoubtCase) {
 }
 
 export type Answer = { choice: CaseLabel | null; confidence: Confidence; reason: string };
+
+// ---------- Reden controleren ----------
+
+/** Woorden en patronen die de boekhouder niet mag zien: ze verwijzen naar de vraag of naar de code. */
+const REASON_FORBIDDEN: { name: string; pattern: RegExp }[] = [
+  { name: "regel + cijfer", pattern: /\bregel\s*\d/i },
+  { name: "kandidaat", pattern: /\bkandida(at|ten)\b/i },
+  { name: "anker", pattern: /\banker\b/i },
+  { name: "labels", pattern: /\b[A-E]\s*(en|of|,|\/)\s*[A-E]\b/ }, // "A en D", "B of C"
+  { name: "veldnaam", pattern: /\b(bevatAnker|dagenVoorBetaling|partijsoort|feiten|choice|confidence|score)\b/i },
+  { name: "lege reden", pattern: /^\s*$/ },
+];
+
+/** Problemen in een reden van Claude; leeg = bruikbaar op het dashboard. */
+export function reasonProblems(reason: string): string[] {
+  return REASON_FORBIDDEN.filter((f) => f.pattern.test(reason)).map((f) => f.name);
+}

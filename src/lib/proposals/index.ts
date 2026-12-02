@@ -19,13 +19,15 @@ import { matchSuspenseAccount, type SuspenseAccountStats } from "@/src/lib/match
 import { triageAll } from "@/src/lib/matching/triage";
 import { loadMatchSettings } from "@/src/lib/settings";
 import { loadBankLines, loadOpenMatchItems, loadPartyNames } from "./inputs";
-import { saveProposals, type SaveResult } from "./save";
+import { rejectedFingerprints } from "@/src/lib/dashboard/feedback";
+import { groupFingerprint, saveProposals, type SaveResult } from "./save";
 
 type MatchStats = {
   openPayments: OpenPaymentsStats;
   paymentInCosts: PaymentInCostsStats;
   suspenseAccount: SuspenseAccountStats;
   conflicts: ConflictStats;
+  rejectedByFeedback: number; // groepen weggelaten omdat de laatste feedback ✗ is
 };
 
 /** Resultaat van stap 1: nog niet opgeslagen. */
@@ -72,13 +74,20 @@ export async function matchDossier(dossierId: number): Promise<DossierMatch> {
   const rule2 = matchPaymentsInCosts(await loadBankLines(dossierId, ["6"]), items, names.supplier, settings);
   const rule3 = matchSuspenseAccount(await loadBankLines(dossierId, ["499"]), items, names, settings);
 
+  // Negeerlijst: voorstellen met ✗ als laatste feedback komen niet terug. Weglaten vóór de conflicten,
+  // zodat hun posten vrij worden voor andere combinaties, en ook als alternatief voor Claude.
+  const rejected = await rejectedFingerprints(dossierId);
+  const notRejected = (g: AnyGroup) => !rejected.has(groupFingerprint(dossierId, g));
+
   const triaged = [
     ...triageAll(rule1.groups, settings),
     ...triageAll(rule2.groups, settings),
     ...triageAll(rule3.groups, settings),
   ];
-  const resolved = resolveAcrossRules(triaged);
-  const cases = buildDoubtCases(resolved.groups, [...rule1.candidates, ...rule2.candidates, ...rule3.candidates]);
+  const kept = triaged.filter(notRejected);
+  const resolved = resolveAcrossRules(kept);
+  const candidates = [...rule1.candidates, ...rule2.candidates, ...rule3.candidates].filter(notRejected);
+  const cases = buildDoubtCases(resolved.groups, candidates);
   const partyName = (kind: "customer" | "supplier", sourceId: string) => names[kind].get(sourceId) ?? null;
 
   return {
@@ -90,6 +99,7 @@ export async function matchDossier(dossierId: number): Promise<DossierMatch> {
       paymentInCosts: rule2.stats,
       suspenseAccount: rule3.stats,
       conflicts: resolved.stats,
+      rejectedByFeedback: triaged.length - kept.length,
     },
     groups: resolved.groups,
     requests: cases.map((c) => ({ dossierId, case: c, input: buildCaseInput(c, partyName) })),

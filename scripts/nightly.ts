@@ -56,7 +56,8 @@ async function main(): Promise<number> {
       `  regel 1: ${r.perRule.openPayments} groepen [kandidatengrens ${s1.candidateCapHits}×, dubbelzinnig ${s1.ambiguousStops}×, deelbetalingen ${s1.partials}]; ` +
       `regel 2: ${r.perRule.paymentInCosts} groepen [${s2.lines} lijnen klasse 6, ${s2.withCandidates} met kandidaat]; ` +
       `regel 3: ${r.perRule.suspenseAccount} groepen [${s3.lines} lijnen op 499, ${s3.withCandidates} met kandidaat]; ` +
-      `conflicten tussen regels: ${r.stats.conflicts.conflicts} (weggevallen ${r.stats.conflicts.dropped}, betwist ${r.stats.conflicts.contested})`,
+      `conflicten tussen regels: ${r.stats.conflicts.conflicts} (weggevallen ${r.stats.conflicts.dropped}, betwist ${r.stats.conflicts.contested}); ` +
+      `weggelaten door ✗: ${r.stats.rejectedByFeedback}`,
     );
     const dist = Object.entries(r.doubtCases.byCandidateCount).map(([n, c]) => `${c}× ${n}`).join(", ");
     const c = r.doubtCases.claude;
@@ -68,7 +69,8 @@ async function main(): Promise<number> {
     const v = r.doubtCases.validation;
     const inv = Object.entries(v.invalid).map(([k, n]) => `${n}× ${k}`).join(", ");
     console.log(
-      `  controle: via Claude ${v.promoted}, afgewezen ${v.rejected}, weggevallen ${v.dropped}` +
+      `  controle: via Claude ${v.promoted}, afgewezen ${v.rejected}, weggevallen ${v.dropped}, ` +
+      `twijfel vervangen door Claude's alternatief ${v.swapped} (geblokkeerd ${v.swapBlocked})` +
       `${inv ? `, high-keuze niet aanvaard: ${inv}` : ""}`,
     );
   }
